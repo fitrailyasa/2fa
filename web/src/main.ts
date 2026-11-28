@@ -14,6 +14,20 @@ function requireAppRoot(): HTMLDivElement {
 const root = requireAppRoot();
 
 type View = "login" | "entries" | "password" | "admin";
+type Theme = "dark" | "light";
+
+const THEME_KEY = "theme";
+
+function currentTheme(): Theme {
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+function applyTheme(theme: Theme): void {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(THEME_KEY, theme);
+}
+
+applyTheme(localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark");
 
 let currentUser: SessionUser | null = null;
 let timer = 0;
@@ -51,6 +65,56 @@ function el<K extends keyof HTMLElementTagNameMap>(
     node.placeholder = options.placeholder;
   }
   return node;
+}
+
+function svgIcon(paths: string[]): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+function iconButton(label: string, className: string, paths: string[]): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  setButtonLabel(button, label);
+  button.append(svgIcon(paths));
+  return button;
+}
+
+function themeToggle(): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost icon";
+  const paint = (): void => {
+    const toLight = currentTheme() === "dark";
+    setButtonLabel(button, toLight ? "Light mode" : "Dark mode");
+    button.replaceChildren();
+    button.append(
+      svgIcon(
+        toLight
+          ? ["M12 4v2", "M12 18v2", "M4 12H6", "M18 12h2", "M6.3 6.3l1.4 1.4", "M16.3 16.3l1.4 1.4", "M16.3 7.7l1.4-1.4", "M6.3 17.7l1.4-1.4", "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0"]
+          : ["M20 14.5A8 8 0 0 1 9.5 4 7 7 0 1 0 20 14.5z"],
+      ),
+    );
+  };
+  paint();
+  button.addEventListener("click", () => {
+    applyTheme(currentTheme() === "dark" ? "light" : "dark");
+    paint();
+  });
+  return button;
+}
+
+function setButtonLabel(button: HTMLButtonElement, label: string): void {
+  button.title = label;
+  button.setAttribute("aria-label", label);
 }
 
 function field(labelText: string, input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): HTMLLabelElement {
@@ -93,6 +157,7 @@ function shell(view: View): HTMLElement {
   }
   header.append(brand);
 
+  const tools = el("div", { className: "tools" });
   if (currentUser) {
     const nav = el("nav");
     nav.append(
@@ -113,10 +178,13 @@ function shell(view: View): HTMLElement {
         });
     });
     nav.append(logout);
-    header.append(nav);
+    tools.append(nav);
   }
+  tools.append(themeToggle());
+  header.append(tools);
 
   const main = el("main");
+  main.className = view === "entries" || view === "admin" ? "wide" : "narrow";
   root.append(header, main);
   return main;
 }
@@ -240,7 +308,7 @@ function renderLogin(): void {
 function renderEntries(): void {
   const main = shell("entries");
   const error = alertLine();
-  const list = el("div", { className: "stack" });
+  const list = el("div", { className: "entries" });
   const countdown = el("p", { className: "countdown", text: "Loading codes…" });
   main.append(el("h1", { text: "Entries" }), error, countdown, list, addForm(error, () => load()));
 
@@ -276,19 +344,27 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
   const bar = el("span");
   const meter = el("div", { className: "meter" });
   meter.append(bar);
-  const copy = el("button", { text: "Copy", type: "button", className: "ghost" });
+  const copy = iconButton("Copy", "ghost icon", [
+    "M9 9h10v10H9z",
+    "M5 15V5h10",
+  ]);
   copy.addEventListener("click", () => {
     const raw = code.dataset.code ?? "";
     void navigator.clipboard.writeText(raw).then(
       () => {
-        copy.textContent = "Copied";
+        setButtonLabel(copy, "Copied");
+        window.setTimeout(() => setButtonLabel(copy, "Copy"), 1200);
       },
       () => {
-        copy.textContent = "Copy failed";
+        setButtonLabel(copy, "Copy failed");
       },
     );
   });
-  const remove = el("button", { text: "Delete", type: "button", className: "danger" });
+  const remove = iconButton("Delete", "danger icon", [
+    "M4 7h16",
+    "M9 7V4h6v3",
+    "M7 7l1 13h8l1-13",
+  ]);
   remove.addEventListener("click", () => {
     if (!window.confirm(`Delete ${entry.issuer}?`)) {
       return;
@@ -297,7 +373,7 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
       .then(() => render())
       .catch((reason: unknown) => report(error, reason));
   });
-  const actions = el("div", { className: "row" });
+  const actions = el("div", { className: "row actions" });
   actions.append(copy, remove);
   root.append(el("h2", { text: entry.issuer }), el("p", { className: "muted", text: entry.account_name }), code, meter, actions);
   return { root, code, bar };
@@ -308,7 +384,7 @@ async function refresh(
   countdown: HTMLParagraphElement,
   error: HTMLParagraphElement,
 ): Promise<void> {
-  let remaining = 30;
+  let remaining = 60;
   await Promise.all(
     cards.map(async (card, index) => {
       const entryId = card.root.dataset.id;
@@ -352,10 +428,10 @@ function paintCountdown(
   countdown: HTMLParagraphElement,
   remaining: number,
 ): void {
-  const safe = Math.max(0, Math.min(30, remaining));
+  const safe = Math.max(0, Math.min(60, remaining));
   countdown.dataset.remaining = String(safe);
   countdown.textContent = `Valid for ${safe} seconds`;
-  const width = `${(safe / 30) * 100}%`;
+  const width = `${(safe / 60) * 100}%`;
   for (const card of cards) {
     card.bar.style.width = width;
   }
@@ -471,7 +547,7 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
   });
 
   const submit = el("button", { text: "Add", type: "submit" });
-  const form = el("form");
+  const form = el("form", { className: "entry-form" });
   form.append(
     el("h2", { text: "Add entry" }),
     scanActions,
