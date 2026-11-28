@@ -3,12 +3,14 @@ use sha1::Sha1;
 
 type HmacSha1 = Hmac<Sha1>;
 
+const PERIOD: u64 = 60;
+
 pub fn totp_code(secret: &[u8], unix_time: u64) -> String {
-    hotp(secret, unix_time / 30)
+    hotp(secret, unix_time / PERIOD)
 }
 
 pub fn seconds_remaining(unix_time: u64) -> u64 {
-    30 - (unix_time % 30)
+    PERIOD - (unix_time % PERIOD)
 }
 
 fn hotp(secret: &[u8], counter: u64) -> String {
@@ -33,22 +35,22 @@ mod tests {
     fn rfc6238_sha1_six_digits() {
         let secret = b"12345678901234567890";
         let cases = [
-            (59, "287082"),
-            (1_111_111_109, "081804"),
-            (1_111_111_111, "050471"),
-            (1_234_567_890, "005924"),
-            (2_000_000_000, "279037"),
-            (20_000_000_000, "353130"),
+            (1_u64, "287082"),
+            (37_037_036, "081804"),
+            (37_037_037, "050471"),
+            (41_152_263, "005924"),
+            (66_666_666, "279037"),
+            (666_666_666, "353130"),
         ];
-        for (time, expected) in cases {
-            assert_eq!(totp_code(secret, time), expected, "time {time}");
+        for (counter, expected) in cases {
+            assert_eq!(totp_code(secret, counter * 60), expected, "counter {counter}");
         }
     }
 
     #[test]
-    fn remaining_seconds_follow_the_30_second_window() {
-        assert_eq!(seconds_remaining(30), 30);
-        assert_eq!(seconds_remaining(59), 1);
-        assert_eq!(seconds_remaining(60), 30);
+    fn remaining_seconds_follow_the_60_second_window() {
+        assert_eq!(seconds_remaining(60), 60);
+        assert_eq!(seconds_remaining(119), 1);
+        assert_eq!(seconds_remaining(120), 60);
     }
 }

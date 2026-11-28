@@ -311,14 +311,14 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     let code = code_json["code"].as_str().unwrap();
     let remaining = code_json["seconds_remaining"].as_u64().unwrap();
     assert!(code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()));
-    assert!((1..=30).contains(&remaining));
+    assert!((1..=60).contains(&remaining));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let expected = totp_code(b"12345678901234567890", now);
-    let previous = totp_code(b"12345678901234567890", now.saturating_sub(30));
-    let next = totp_code(b"12345678901234567890", now + 30);
+    let previous = totp_code(b"12345678901234567890", now.saturating_sub(60));
+    let next = totp_code(b"12345678901234567890", now + 60);
     assert!(code == expected || code == previous || code == next);
 
     let (status, _, _) = call(
