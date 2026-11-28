@@ -2,6 +2,7 @@ import { ApiError, api, downloadExport } from "./api";
 import type { AdminUser, CategoryQr, SessionUser, TotpCode, TotpEntry } from "./api";
 import type { ScanEntry } from "./scan";
 import QRCode from "qrcode";
+import { migrationUris } from "./qrtext";
 import { startQrScan, stopQrScan } from "./scan";
 import { dataUrlBytes, zipStore } from "./zip";
 
@@ -700,45 +701,64 @@ async function showCategoryQr(category: string, error: HTMLParagraphElement, dow
       showError(error, new ApiError(0, "This category has no entries."));
       return;
     }
-    const images = await Promise.all(
-      body.entries.map(async (item) => ({
-        ...item,
-        image: await QRCode.toDataURL(item.uri, { margin: 1, width: 280, errorCorrectionLevel: "M" }),
+    const uris = migrationUris(
+      body.entries.map((item) => ({
+        issuer: item.issuer,
+        account_name: item.account_name,
+        secret: secretFromUri(item.uri),
       })),
     );
-    if (downloadOnly) {
-      saveCategoryZip(category, images);
+    if (uris.length === 0) {
+      showError(error, new ApiError(0, "This category could not be exported."));
       return;
     }
-    openCategoryPreview(category, images);
+    const images = await Promise.all(
+      uris.map((uri) =>
+        QRCode.toDataURL(uri, { margin: 2, width: 420, errorCorrectionLevel: "L" }),
+      ),
+    );
+    if (downloadOnly) {
+      saveCategoryImages(category, images);
+      return;
+    }
+    openCategoryPreview(category, images, body.entries.length);
   } catch (reason) {
     report(error, reason);
   }
 }
 
-function openCategoryPreview(
-  category: string,
-  images: Array<CategoryQr & { image: string }>,
-): void {
+function secretFromUri(uri: string): string {
+  const query = uri.slice(uri.indexOf("?") + 1);
+  return new URLSearchParams(query).get("secret") ?? "";
+}
+
+function openCategoryPreview(category: string, images: string[], count: number): void {
   document.querySelector(".overlay")?.remove();
   const overlay = el("div", { className: "overlay" });
-  const dialog = el("div", { className: "dialog sheet" });
+  const dialog = el("div", { className: images.length > 1 ? "dialog sheet" : "dialog" });
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", `QR codes for ${category}`);
-  const grid = el("div", { className: "qr-grid" });
-  for (const item of images) {
-    const figure = el("figure");
+  dialog.setAttribute("aria-label", `QR code for ${category}`);
+  const note = el("p", {
+    className: "muted",
+    text:
+      images.length === 1
+        ? `${count} accounts in one QR code.`
+        : `${count} accounts across ${images.length} QR codes.`,
+  });
+  const grid = el("div", { className: images.length > 1 ? "qr-grid" : "" });
+  images.forEach((src, index) => {
     const image = document.createElement("img");
-    image.src = item.image;
-    image.alt = `QR code for ${item.issuer}: ${item.account_name}`;
-    const caption = el("figcaption", { text: `${item.issuer}: ${item.account_name}` });
-    caption.title = caption.textContent ?? "";
-    figure.append(image, caption);
-    grid.append(figure);
-  }
+    image.className = "migration";
+    image.src = src;
+    image.alt =
+      images.length === 1
+        ? `QR code for ${category}`
+        : `QR code ${index + 1} of ${images.length} for ${category}`;
+    grid.append(image);
+  });
   const download = el("button", { text: "Download", type: "button" });
-  download.addEventListener("click", () => saveCategoryZip(category, images));
+  download.addEventListener("click", () => saveCategoryImages(category, images));
   const closeButton = el("button", { text: "Close", type: "button", className: "ghost" });
   const close = (): void => {
     overlay.remove();
@@ -754,27 +774,26 @@ function openCategoryPreview(
   dialog.addEventListener("click", (event) => event.stopPropagation());
   const actions = el("div", { className: "dialog-actions" });
   actions.append(download, closeButton);
-  dialog.append(el("h2", { text: category }), grid, actions);
+  dialog.append(el("h2", { text: category }), note, grid, actions);
   overlay.append(dialog);
   document.body.append(overlay);
   document.addEventListener("keydown", onKey);
 }
 
-function saveCategoryZip(category: string, images: Array<CategoryQr & { image: string }>): void {
-  const used = new Set<string>();
-  const files = images.map((item) => {
-    let name = qrFileName(item.issuer, item.account_name);
-    while (used.has(name)) {
-      name = name.replace(/\.png$/, `-${used.size}.png`);
-    }
-    used.add(name);
-    return { name, data: dataUrlBytes(item.image) };
-  });
+function saveCategoryImages(category: string, images: string[]): void {
+  const safe = category.replace(/[^\w.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "category";
+  if (images.length === 1) {
+    saveImage(images[0], `${safe}.png`);
+    return;
+  }
+  const files = images.map((image, index) => ({
+    name: `${safe}-${index + 1}.png`,
+    data: dataUrlBytes(image),
+  }));
   const url = URL.createObjectURL(zipStore(files));
   const link = document.createElement("a");
   link.href = url;
-  const safe = category.replace(/[^\w.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
-  link.download = `${safe || "category"}.zip`;
+  link.download = `${safe}.zip`;
   document.body.append(link);
   link.click();
   link.remove();
@@ -830,6 +849,15 @@ function openQrPreview(issuer: string, account: string, imageUrl: string): void 
   overlay.append(dialog);
   document.body.append(overlay);
   document.addEventListener("keydown", onKey);
+}
+
+function saveImage(imageUrl: string, filename: string): void {
+  const link = document.createElement("a");
+  link.href = imageUrl;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
 }
 
 function saveQr(imageUrl: string, issuer: string, account: string): void {

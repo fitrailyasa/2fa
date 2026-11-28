@@ -645,6 +645,10 @@ button.icon svg {
   margin: 0;
 }
 
+.dialog img.migration {
+  width: min(22rem, 100%);
+}
+
 .dialog-actions {
   display: flex;
   gap: 0.5rem;

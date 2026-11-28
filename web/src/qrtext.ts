@@ -359,6 +359,143 @@ function readVarint(buf: Uint8Array, offset: number): { value: number; offset: n
   throw new Error("Invalid protobuf varint.");
 }
 
+export type MigrationAccount = {
+  issuer: string;
+  account_name: string;
+  secret: string;
+};
+
+export function migrationUris(accounts: MigrationAccount[]): string[] {
+  const records: Array<{ secret: Uint8Array; name: string; issuer: string }> = [];
+  for (const account of accounts) {
+    const secret = decodeBase32(account.secret);
+    const issuer = cleanLabel(account.issuer);
+    const name = cleanLabel(account.account_name);
+    if (!secret || secret.length === 0 || !issuer || !name) {
+      continue;
+    }
+    records.push({ secret, name: `${issuer}:${name}`, issuer });
+  }
+  if (records.length === 0) {
+    return [];
+  }
+  const batches = packMigration(records);
+  const batchId = Math.floor(Math.random() * 0x7fffffff) + 1;
+  return batches.map((batch, index) => {
+    const payload = encodePayload(batch, batches.length, index, batchId);
+    return `otpauth-migration://offline?data=${bytesToBase64(payload)}`;
+  });
+}
+
+function packMigration(records: Array<{ secret: Uint8Array; name: string; issuer: string }>): Uint8Array[][] {
+  const batches: Uint8Array[][] = [];
+  let current: Uint8Array[] = [];
+  for (const record of records) {
+    const encoded = encodeOtp(record);
+    const trial = [...current, encoded];
+    if (current.length > 0 && migrationUriLength(trial) > 1500) {
+      batches.push(current);
+      current = [encoded];
+      continue;
+    }
+    current = trial;
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
+
+function migrationUriLength(otps: Uint8Array[]): number {
+  return `otpauth-migration://offline?data=${bytesToBase64(encodePayload(otps, 1, 0, 1))}`.length;
+}
+
+function encodeOtp(record: { secret: Uint8Array; name: string; issuer: string }): Uint8Array {
+  return concatBytes([
+    fieldBytes(1, record.secret),
+    fieldString(2, record.name),
+    fieldString(3, record.issuer),
+    fieldVarint(4, 1),
+    fieldVarint(5, 1),
+    fieldVarint(6, 2),
+  ]);
+}
+
+function encodePayload(otps: Uint8Array[], batchSize: number, batchIndex: number, batchId: number): Uint8Array {
+  return concatBytes([
+    ...otps.map((otp) => fieldBytes(1, otp)),
+    fieldVarint(2, 1),
+    fieldVarint(3, batchSize),
+    fieldVarint(4, batchIndex),
+    fieldVarint(5, batchId),
+  ]);
+}
+
+function fieldBytes(field: number, data: Uint8Array): Uint8Array {
+  return concatBytes([fieldKey(field, 2), varintBytes(data.length), data]);
+}
+
+function fieldString(field: number, text: string): Uint8Array {
+  return fieldBytes(field, new TextEncoder().encode(text));
+}
+
+function fieldVarint(field: number, value: number): Uint8Array {
+  return concatBytes([fieldKey(field, 0), varintBytes(value)]);
+}
+
+function fieldKey(field: number, wire: number): Uint8Array {
+  return varintBytes((field << 3) | wire);
+}
+
+function varintBytes(value: number): Uint8Array {
+  const bytes: number[] = [];
+  let rest = value >>> 0;
+  while (rest >= 0x80) {
+    bytes.push((rest & 0x7f) | 0x80);
+    rest >>>= 7;
+  }
+  bytes.push(rest);
+  return Uint8Array.from(bytes);
+}
+
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+function decodeBase32(input: string): Uint8Array | null {
+  const cleaned = input.toUpperCase().replace(/=+$/g, "").replace(/-/g, "");
+  if (!cleaned || [...cleaned].some((char) => BASE32.indexOf(char) < 0)) {
+    return null;
+  }
+  const out: number[] = [];
+  let bits = 0;
+  let value = 0;
+  for (const char of cleaned) {
+    value = (value << 5) | BASE32.indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >> bits) & 0xff);
+    }
+  }
+  return out.length > 0 ? Uint8Array.from(out) : null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
 function encodeBase32(bytes: Uint8Array): string {
   let bits = 0;
   let value = 0;
