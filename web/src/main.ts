@@ -1,5 +1,6 @@
 import { ApiError, api, downloadExport } from "./api";
 import type { AdminUser, SessionUser, TotpCode, TotpEntry } from "./api";
+import type { ScanEntry } from "./scan";
 import { startQrScan, stopQrScan } from "./scan";
 
 function requireAppRoot(): HTMLDivElement {
@@ -424,7 +425,7 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
     scanStatus.textContent = "Point the camera at the QR code.";
     setScanning(true);
     startQrScan(video, {
-      onCode: (text) => {
+      onCode: (entries) => {
         if (saving) {
           return;
         }
@@ -433,10 +434,15 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
         scan.disabled = true;
         submit.disabled = true;
         scanStatus.textContent = "Saving the entry…";
-        void api("/api/totp", "POST", { uri: text })
-          .then(() => {
-            scanStatus.textContent = "Entry saved.";
-            onAdded();
+        void saveScanned(entries)
+          .then((saved) => {
+            scanStatus.textContent = saved.count === 1 ? "Entry saved." : `Saved ${saved.count} entries.`;
+            if (saved.count > 0) {
+              onAdded();
+            }
+            if (saved.failure) {
+              report(error, saved.failure);
+            }
           })
           .catch((reason: unknown) => {
             scanStatus.textContent = idleStatus;
@@ -501,6 +507,23 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
       });
   });
   return form;
+}
+
+async function saveScanned(entries: ScanEntry[]): Promise<{ count: number; failure: unknown }> {
+  let count = 0;
+  let failure: unknown = null;
+  for (const entry of entries) {
+    try {
+      await api("/api/totp", "POST", entry);
+      count += 1;
+    } catch (reason) {
+      failure = reason;
+    }
+  }
+  if (count === 0 && failure) {
+    throw failure;
+  }
+  return { count, failure };
 }
 
 function renderPassword(): void {

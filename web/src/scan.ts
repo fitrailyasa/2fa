@@ -1,7 +1,12 @@
 import jsQR from "jsqr";
 
+import { interpretQr } from "./qrtext";
+import type { QrRead, ScanEntry } from "./qrtext";
+
+export type { ScanEntry };
+
 export type QrScanCallbacks = {
-  onCode: (text: string) => void;
+  onCode: (entries: ScanEntry[]) => void;
   onReject: (message: string) => void;
   onError: (message: string) => void;
 };
@@ -18,18 +23,7 @@ type BarcodeDetectorLike = {
   detect: (source: CanvasImageSource) => Promise<BarcodeHit[]>;
 };
 
-type Hit = { kind: "otpauth"; uri: string } | { kind: "other"; text: string };
-
 let active: Session | null = null;
-
-export function otpauthFromQr(raw: string): string | null {
-  const text = raw.trim().replace(/^\uFEFF/, "");
-  const match = /^otpauth:\/\/totp\//i.exec(text);
-  if (!match) {
-    return null;
-  }
-  return `otpauth://totp/${text.slice(match[0].length)}`;
-}
 
 export function stopQrScan(): void {
   active?.stop();
@@ -88,14 +82,14 @@ export function startQrScan(video: HTMLVideoElement, callbacks: QrScanCallbacks)
         if (stopped) {
           return;
         }
-        if (hit?.kind === "otpauth") {
+        if (hit?.kind === "entries") {
           stop();
-          callbacks.onCode(hit.uri);
+          callbacks.onCode(hit.entries);
           return;
         }
-        if (hit?.kind === "other" && hit.text !== lastReject) {
-          lastReject = hit.text;
-          callbacks.onReject("This QR code is not an otpauth URI.");
+        if (hit?.kind === "reject" && hit.message !== lastReject) {
+          lastReject = hit.message;
+          callbacks.onReject(hit.message);
         }
         await nextFrame();
       }
@@ -158,38 +152,49 @@ async function readHit(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
   context: CanvasRenderingContext2D | null,
-): Promise<Hit | null> {
+): Promise<QrRead | null> {
+  const found: QrRead[] = [];
   if (detector) {
     try {
       const codes = await detector.detect(video);
-      const hit = firstHit(codes.map((code) => code.rawValue ?? ""));
-      if (hit) {
-        return hit;
+      for (const code of codes) {
+        const hit = interpretQr(code.rawValue ?? "");
+        if (hit) {
+          found.push(hit);
+        }
       }
     } catch {
       // The native detector could not read this frame.
     }
   }
-  return readWithJsQr(video, canvas, context);
+  const fallback = readWithJsQr(video, canvas, context);
+  if (fallback) {
+    found.push(fallback);
+  }
+  return found.find((hit) => hit.kind === "entries") ?? found[0] ?? null;
 }
 
 function readWithJsQr(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
   context: CanvasRenderingContext2D | null,
-): Hit | null {
+): QrRead | null {
   if (!context || video.videoWidth === 0 || video.videoHeight === 0) {
     return null;
   }
   const full = sample(video, canvas, context, 0, 0, video.videoWidth, video.videoHeight);
-  if (full) {
-    return full;
-  }
   const cropX = Math.floor(video.videoWidth * 0.2);
   const cropY = Math.floor(video.videoHeight * 0.2);
-  const cropWidth = Math.floor(video.videoWidth * 0.6);
-  const cropHeight = Math.floor(video.videoHeight * 0.6);
-  return sample(video, canvas, context, cropX, cropY, cropWidth, cropHeight);
+  const crop = sample(
+    video,
+    canvas,
+    context,
+    cropX,
+    cropY,
+    Math.floor(video.videoWidth * 0.6),
+    Math.floor(video.videoHeight * 0.6),
+  );
+  return [full, crop].find((hit) => hit?.kind === "entries") ?? full ?? crop;
 }
 
 function sample(
@@ -200,7 +205,7 @@ function sample(
   sourceY: number,
   sourceWidth: number,
   sourceHeight: number,
-): Hit | null {
+): QrRead | null {
   if (sourceWidth < 1 || sourceHeight < 1) {
     return null;
   }
@@ -215,31 +220,5 @@ function sample(
   if (!code) {
     return null;
   }
-  return classify(code.data);
-}
-
-function firstHit(values: string[]): Hit | null {
-  let other: Hit | null = null;
-  for (const value of values) {
-    const hit = classify(value);
-    if (hit?.kind === "otpauth") {
-      return hit;
-    }
-    if (hit && !other) {
-      other = hit;
-    }
-  }
-  return other;
-}
-
-function classify(raw: string): Hit | null {
-  const uri = otpauthFromQr(raw);
-  if (uri) {
-    return { kind: "otpauth", uri };
-  }
-  const text = raw.trim();
-  if (!text) {
-    return null;
-  }
-  return { kind: "other", text };
+  return interpretQr(code.data);
 }
