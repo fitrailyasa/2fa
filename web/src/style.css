@@ -131,6 +131,29 @@ button.active {
   outline: 2px solid #1f1a14;
 }
 
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+  padding: 0.25rem;
+  background: #fffcf7;
+  border: 1px solid #ddd6c8;
+  border-radius: 12px;
+}
+
+.tabs button {
+  flex: 1;
+  width: auto;
+  background: transparent;
+  color: #6d645a;
+}
+
+.tabs button.active {
+  background: #0b6b4f;
+  color: #f4fff9;
+  outline: none;
+}
+
 .code {
   margin: 0.4rem 0;
   font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;

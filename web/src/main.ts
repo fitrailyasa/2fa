@@ -152,7 +152,16 @@ function render(): void {
 function renderLogin(): void {
   const main = shell("login");
   const error = alertLine();
-  main.append(el("h1", { text: "Sign in" }), error);
+  const title = el("h1", { text: "Sign in" });
+  const signInTab = el("button", { text: "Sign in", type: "button", className: "active" });
+  const registerTab = el("button", { text: "Create account", type: "button" });
+  const tabs = el("div", { className: "tabs" });
+  tabs.setAttribute("role", "tablist");
+  signInTab.setAttribute("role", "tab");
+  registerTab.setAttribute("role", "tab");
+  signInTab.setAttribute("aria-selected", "true");
+  registerTab.setAttribute("aria-selected", "false");
+  tabs.append(signInTab, registerTab);
 
   const email = el("input", { type: "email", placeholder: "name@example.com" });
   email.autocomplete = "username";
@@ -191,6 +200,7 @@ function renderLogin(): void {
   regPassword.minLength = 8;
   const regSubmit = el("button", { text: "Create account", type: "submit" });
   const register = el("form");
+  register.hidden = true;
   register.append(field("Email", regEmail), field("Password", regPassword), regSubmit);
   register.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -210,7 +220,20 @@ function renderLogin(): void {
       });
   });
 
-  main.append(form, el("h2", { text: "Create account" }), register);
+  const show = (signingIn: boolean): void => {
+    form.hidden = !signingIn;
+    register.hidden = signingIn;
+    signInTab.className = signingIn ? "active" : "";
+    registerTab.className = signingIn ? "" : "active";
+    signInTab.setAttribute("aria-selected", signingIn ? "true" : "false");
+    registerTab.setAttribute("aria-selected", signingIn ? "false" : "true");
+    title.textContent = signingIn ? "Sign in" : "Create account";
+    error.hidden = true;
+  };
+  signInTab.addEventListener("click", () => show(true));
+  registerTab.addEventListener("click", () => show(false));
+
+  main.append(tabs, title, error, form, register);
 }
 
 function renderEntries(): void {
