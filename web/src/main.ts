@@ -398,7 +398,7 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
     uri.required = useUri;
   });
 
-  const scanStatus = el("p", { className: "muted", text: "Scan an otpauth QR code with the camera." });
+  const scanStatus = el("p", { className: "muted", text: "Scan an otpauth QR code. The entry is saved automatically." });
   const video = el("video", { className: "preview" });
   video.hidden = true;
   video.muted = true;
@@ -416,24 +416,44 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
     video.hidden = !on;
   };
 
+  const idleStatus = "Scan an otpauth QR code. The entry is saved automatically.";
+  let saving = false;
+
   scan.addEventListener("click", () => {
     error.hidden = true;
     scanStatus.textContent = "Point the camera at the QR code.";
     setScanning(true);
     startQrScan(video, {
       onCode: (text) => {
+        if (saving) {
+          return;
+        }
+        saving = true;
         setScanning(false);
-        mode.value = "uri";
-        mode.dispatchEvent(new Event("change"));
-        uri.value = text;
-        scanStatus.textContent = "QR code read. Check the URI, then add the entry.";
+        scan.disabled = true;
+        submit.disabled = true;
+        scanStatus.textContent = "Saving the entry…";
+        void api("/api/totp", "POST", { uri: text })
+          .then(() => {
+            scanStatus.textContent = "Entry saved.";
+            onAdded();
+          })
+          .catch((reason: unknown) => {
+            scanStatus.textContent = idleStatus;
+            report(error, reason);
+          })
+          .finally(() => {
+            saving = false;
+            scan.disabled = false;
+            submit.disabled = false;
+          });
       },
       onReject: (message) => {
         scanStatus.textContent = message;
       },
       onError: (message) => {
         setScanning(false);
-        scanStatus.textContent = "Scan an otpauth QR code with the camera.";
+        scanStatus.textContent = idleStatus;
         showError(error, new ApiError(0, message));
       },
     });
@@ -441,7 +461,7 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
   stopScan.addEventListener("click", () => {
     stopQrScan();
     setScanning(false);
-    scanStatus.textContent = "Scan an otpauth QR code with the camera.";
+    scanStatus.textContent = idleStatus;
   });
 
   const submit = el("button", { text: "Add", type: "submit" });
@@ -472,7 +492,7 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
         form.reset();
         mode.value = "secret";
         mode.dispatchEvent(new Event("change"));
-        scanStatus.textContent = "Scan an otpauth QR code with the camera.";
+        scanStatus.textContent = "Scan an otpauth QR code. The entry is saved automatically.";
         onAdded();
       })
       .catch((reason: unknown) => report(error, reason))
