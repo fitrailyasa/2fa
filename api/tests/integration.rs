@@ -452,6 +452,53 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
+    let (status, _, listed) = call(&app, "GET", "/api/totp", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed_json = json_body(&listed);
+    let listed_entries = listed_json["entries"].as_array().unwrap();
+    assert!(listed_entries.iter().any(|entry| {
+        entry["id"] == entry_id && entry["category"] == "General"
+    }));
+    let (status, _, moved) = call(
+        &app,
+        "PATCH",
+        &format!("/api/totp/{entry_id}"),
+        Some(&owner),
+        Some(&json!({ "category": "Work" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let moved_json = json_body(&moved);
+    assert_eq!(moved_json["category"], "Work");
+    assert_eq!(moved_json["issuer"], "GitHub");
+    let (status, _, qrs) = call(
+        &app,
+        "GET",
+        "/api/totp/qrs?category=Work",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let qrs_json = json_body(&qrs);
+    assert_eq!(qrs_json["category"], "Work");
+    let batch = qrs_json["entries"].as_array().unwrap();
+    assert_eq!(batch.len(), 1);
+    let batch_uri = batch[0]["uri"].as_str().unwrap();
+    assert!(batch_uri.starts_with("otpauth://totp/"));
+    assert!(batch_uri.contains("period=30"));
+    assert!(!batch_uri.contains("category="));
+    let (status, _, other_qrs) = call(
+        &app,
+        "GET",
+        "/api/totp/qrs?category=Work",
+        Some(&other),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json_body(&other_qrs)["entries"].as_array().unwrap().is_empty());
+
     let (status, _, list) = call(&app, "GET", "/api/totp", Some(&admin), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(json_body(&list)["entries"].as_array().unwrap().is_empty());
@@ -569,6 +616,11 @@ async fn admin_export_is_a_sqlite_snapshot_without_secrets() {
         .await
         .unwrap();
     assert!(count >= 2);
+    let category: String = sqlx::query_scalar("SELECT category FROM totp_entries LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(category, "General");
 }
 
 #[tokio::test]

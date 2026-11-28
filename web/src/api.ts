@@ -17,6 +17,14 @@ export type TotpEntry = {
   id: number;
   issuer: string;
   account_name: string;
+  category: string;
+};
+
+export type CategoryQr = {
+  id: number;
+  issuer: string;
+  account_name: string;
+  uri: string;
 };
 
 export type TotpCode = {

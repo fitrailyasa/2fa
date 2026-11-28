@@ -529,12 +529,74 @@ button.icon svg {
   background: rgb(0 0 0 / 55%);
 }
 
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.category-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.65rem;
+}
+
+.category-head h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.4rem;
+}
+
+.category-actions button {
+  width: auto;
+}
+
 .dialog {
   width: min(20rem, 100%);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 1rem;
+}
+
+.dialog.sheet {
+  width: min(42rem, 100%);
+}
+
+.qr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.qr-grid figure {
+  margin: 0;
+  min-width: 0;
+}
+
+.qr-grid img {
+  width: 100%;
+  margin: 0;
+}
+
+.qr-grid figcaption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
 }
 
 .dialog img {
@@ -544,6 +606,11 @@ button.icon svg {
   margin: 0.75rem auto 1rem;
   background: #fff;
   border-radius: 8px;
+}
+
+.dialog .qr-grid img {
+  width: 100%;
+  margin: 0;
 }
 
 .dialog-actions {

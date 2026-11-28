@@ -1,8 +1,9 @@
 import { ApiError, api, downloadExport } from "./api";
-import type { AdminUser, SessionUser, TotpCode, TotpEntry } from "./api";
+import type { AdminUser, CategoryQr, SessionUser, TotpCode, TotpEntry } from "./api";
 import type { ScanEntry } from "./scan";
 import QRCode from "qrcode";
 import { startQrScan, stopQrScan } from "./scan";
+import { dataUrlBytes, zipStore } from "./zip";
 
 function requireAppRoot(): HTMLDivElement {
   const found = document.querySelector<HTMLDivElement>("#app");
@@ -356,7 +357,7 @@ function renderLogin(): void {
 function renderEntries(): void {
   const main = shell("entries");
   const error = alertLine();
-  const list = el("div", { className: "entries" });
+  const list = el("div", { className: "groups" });
   const head = el("div", { className: "page-head" });
   const countdown = el("p", { className: "countdown", text: "Loading codes…" });
   const adding = addControls(error, () => load());
@@ -376,8 +377,35 @@ function renderEntries(): void {
           return;
         }
         countdown.hidden = false;
-        const cards = body.entries.map((entry) => entryCard(entry, error));
-        list.append(...cards.map((card) => card.root));
+        const grouped = new Map<string, TotpEntry[]>();
+        for (const entry of body.entries) {
+          const name = entry.category || "General";
+          const bucket = grouped.get(name) ?? [];
+          bucket.push(entry);
+          grouped.set(name, bucket);
+        }
+        const cards: Array<{ code: HTMLElement; root: HTMLElement; bar: HTMLElement }> = [];
+        for (const name of [...grouped.keys()].sort((left, right) => left.localeCompare(right))) {
+          const section = el("section", { className: "category" });
+          const heading = el("div", { className: "category-head" });
+          const preview = el("button", { text: "Preview QR", type: "button", className: "ghost" });
+          const download = el("button", { text: "Download QR", type: "button", className: "ghost" });
+          preview.addEventListener("click", () => {
+            void showCategoryQr(name, error, false);
+          });
+          download.addEventListener("click", () => {
+            void showCategoryQr(name, error, true);
+          });
+          const actions = el("div", { className: "category-actions" });
+          actions.append(preview, download);
+          heading.append(el("h2", { text: name }), actions);
+          const grid = el("div", { className: "entries" });
+          const groupCards = (grouped.get(name) ?? []).map((entry) => entryCard(entry, error, () => load()));
+          grid.append(...groupCards.map((card) => card.root));
+          cards.push(...groupCards);
+          section.append(heading, grid);
+          list.append(section);
+        }
         await refresh(cards, countdown, error);
       })
       .catch((reason: unknown) => report(error, reason));
@@ -461,7 +489,7 @@ function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadin
   return label;
 }
 
-function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
+function entryCard(entry: TotpEntry, error: HTMLParagraphElement, onChanged: () => void): {
   root: HTMLElement;
   code: HTMLElement;
   bar: HTMLElement;
@@ -494,6 +522,10 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
       },
     },
     {
+      label: "Category",
+      onSelect: () => editCategory(entry, error, onChanged),
+    },
+    {
       label: "Delete",
       danger: true,
       onSelect: () => {
@@ -510,6 +542,140 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
   top.append(label, menu);
   root.append(top, code, meter);
   return { root, code, bar };
+}
+
+function editCategory(entry: TotpEntry, error: HTMLParagraphElement, onChanged: () => void): void {
+  document.querySelector(".overlay")?.remove();
+  const overlay = el("div", { className: "overlay" });
+  const dialog = el("div", { className: "dialog" });
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-label", "Category");
+  const input = el("input", { type: "text" });
+  input.value = entry.category;
+  input.maxLength = 32;
+  input.autocomplete = "off";
+  const save = el("button", { text: "Save", type: "button" });
+  const cancel = el("button", { text: "Cancel", type: "button", className: "ghost" });
+  const close = (): void => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      close();
+    }
+  };
+  cancel.addEventListener("click", close);
+  overlay.addEventListener("click", close);
+  dialog.addEventListener("click", (event) => event.stopPropagation());
+  save.addEventListener("click", () => {
+    save.disabled = true;
+    void api<TotpEntry>(`/api/totp/${entry.id}`, "PATCH", { category: input.value.trim() })
+      .then(() => {
+        close();
+        onChanged();
+      })
+      .catch((reason: unknown) => {
+        report(error, reason);
+        save.disabled = false;
+      });
+  });
+  const actions = el("div", { className: "dialog-actions" });
+  actions.append(save, cancel);
+  dialog.append(el("h2", { text: "Category" }), field("Category", input), actions);
+  overlay.append(dialog);
+  document.body.append(overlay);
+  document.addEventListener("keydown", onKey);
+  input.focus();
+}
+
+async function showCategoryQr(category: string, error: HTMLParagraphElement, downloadOnly: boolean): Promise<void> {
+  try {
+    const body = await api<{ entries: CategoryQr[] }>(`/api/totp/qrs?category=${encodeURIComponent(category)}`);
+    if (body.entries.length === 0) {
+      showError(error, new ApiError(0, "This category has no entries."));
+      return;
+    }
+    const images = await Promise.all(
+      body.entries.map(async (item) => ({
+        ...item,
+        image: await QRCode.toDataURL(item.uri, { margin: 1, width: 280, errorCorrectionLevel: "M" }),
+      })),
+    );
+    if (downloadOnly) {
+      saveCategoryZip(category, images);
+      return;
+    }
+    openCategoryPreview(category, images);
+  } catch (reason) {
+    report(error, reason);
+  }
+}
+
+function openCategoryPreview(
+  category: string,
+  images: Array<CategoryQr & { image: string }>,
+): void {
+  document.querySelector(".overlay")?.remove();
+  const overlay = el("div", { className: "overlay" });
+  const dialog = el("div", { className: "dialog sheet" });
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-label", `QR codes for ${category}`);
+  const grid = el("div", { className: "qr-grid" });
+  for (const item of images) {
+    const figure = el("figure");
+    const image = document.createElement("img");
+    image.src = item.image;
+    image.alt = `QR code for ${item.issuer}: ${item.account_name}`;
+    const caption = el("figcaption", { text: `${item.issuer}: ${item.account_name}` });
+    caption.title = caption.textContent ?? "";
+    figure.append(image, caption);
+    grid.append(figure);
+  }
+  const download = el("button", { text: "Download", type: "button" });
+  download.addEventListener("click", () => saveCategoryZip(category, images));
+  const closeButton = el("button", { text: "Close", type: "button", className: "ghost" });
+  const close = (): void => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      close();
+    }
+  };
+  closeButton.addEventListener("click", close);
+  overlay.addEventListener("click", close);
+  dialog.addEventListener("click", (event) => event.stopPropagation());
+  const actions = el("div", { className: "dialog-actions" });
+  actions.append(download, closeButton);
+  dialog.append(el("h2", { text: category }), grid, actions);
+  overlay.append(dialog);
+  document.body.append(overlay);
+  document.addEventListener("keydown", onKey);
+}
+
+function saveCategoryZip(category: string, images: Array<CategoryQr & { image: string }>): void {
+  const used = new Set<string>();
+  const files = images.map((item) => {
+    let name = qrFileName(item.issuer, item.account_name);
+    while (used.has(name)) {
+      name = name.replace(/\.png$/, `-${used.size}.png`);
+    }
+    used.add(name);
+    return { name, data: dataUrlBytes(item.image) };
+  });
+  const url = URL.createObjectURL(zipStore(files));
+  const link = document.createElement("a");
+  link.href = url;
+  const safe = category.replace(/[^\w.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  link.download = `${safe || "category"}.zip`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function showEntryQr(entry: TotpEntry, error: HTMLParagraphElement, downloadOnly: boolean): Promise<void> {
@@ -774,13 +940,18 @@ function addControls(
   const scanBox = el("div", { className: "scan-box" });
   scanBox.append(video, scanStatus);
 
+  const category = el("input", { type: "text", placeholder: "General" });
+  category.maxLength = 32;
+  category.autocomplete = "off";
+  const chosenCategory = (): string => category.value.trim();
+
   const submit = el("button", { text: "Add", type: "submit" });
   const form = el("form", { className: "entry-form" });
   form.append(field("Method", mode), issuerField, accountField, secretField, uriField, submit);
 
   const panel = el("div", { className: "add-panel" });
   panel.hidden = true;
-  panel.append(scanBox, form);
+  panel.append(field("Category", category), scanBox, form);
 
   type AddMode = "camera" | "manual";
   let open: AddMode | null = null;
@@ -818,7 +989,7 @@ function addControls(
         saving = true;
         setBusy(true);
         scanStatus.textContent = "Saving the entry…";
-        void saveScanned(entries)
+        void saveScanned(entries, chosenCategory())
           .then((saved) => {
             if (saved.failure) {
               report(error, saved.failure);
@@ -891,8 +1062,13 @@ function addControls(
     setBusy(true);
     const payload =
       mode.value === "uri"
-        ? { uri: uri.value }
-        : { issuer: issuer.value, account_name: account.value, secret: secret.value };
+        ? { uri: uri.value, category: chosenCategory() }
+        : {
+            issuer: issuer.value,
+            account_name: account.value,
+            secret: secret.value,
+            category: chosenCategory(),
+          };
     void api("/api/totp", "POST", payload)
       .then(() => {
         form.reset();
@@ -911,12 +1087,15 @@ function addControls(
   return { actions, panel };
 }
 
-async function saveScanned(entries: ScanEntry[]): Promise<{ count: number; failure: unknown }> {
+async function saveScanned(
+  entries: ScanEntry[],
+  category: string,
+): Promise<{ count: number; failure: unknown }> {
   let count = 0;
   let failure: unknown = null;
   for (const entry of entries) {
     try {
-      await api("/api/totp", "POST", entry);
+      await api("/api/totp", "POST", { ...entry, category });
       count += 1;
     } catch (reason) {
       failure = reason;

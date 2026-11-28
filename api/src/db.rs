@@ -36,6 +36,7 @@ pub struct TotpRow {
     pub user_id: i64,
     pub issuer: String,
     pub account_name: String,
+    pub category: String,
 }
 
 pub struct TotpSecretRow {
@@ -225,10 +226,10 @@ pub async fn update_password(
 
 pub async fn list_totp(pool: &SqlitePool, user_id: i64) -> Result<Vec<TotpRow>, AppError> {
     let rows = sqlx::query_as::<_, TotpSqlRow>(
-        "SELECT id, user_id, issuer, account_name
+        "SELECT id, user_id, issuer, account_name, category
          FROM totp_entries
          WHERE user_id = ?
-         ORDER BY id",
+         ORDER BY category COLLATE NOCASE, id",
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -242,17 +243,19 @@ pub async fn insert_totp(
     user_id: i64,
     issuer: &str,
     account_name: &str,
+    category: &str,
     ciphertext: &[u8],
     nonce: &[u8],
 ) -> Result<i64, AppError> {
     let result = sqlx::query(
         "INSERT INTO totp_entries
-            (user_id, issuer, account_name, secret_ciphertext, secret_nonce, created_at)
-         VALUES (?, ?, ?, ?, ?, datetime('now'))",
+            (user_id, issuer, account_name, category, secret_ciphertext, secret_nonce, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, datetime('now'))",
     )
     .bind(user_id)
     .bind(issuer)
     .bind(account_name)
+    .bind(category)
     .bind(ciphertext)
     .bind(nonce)
     .execute(pool)
@@ -289,10 +292,27 @@ pub async fn rename_account(
     Ok(result.rows_affected() == 1)
 }
 
+pub async fn set_category(
+    pool: &SqlitePool,
+    id: i64,
+    user_id: i64,
+    category: &str,
+) -> Result<bool, AppError> {
+    let result = sqlx::query("UPDATE totp_entries SET category = ? WHERE id = ? AND user_id = ?")
+        .bind(category)
+        .bind(id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub struct TotpSetupRow {
     pub user_id: i64,
     pub issuer: String,
     pub account_name: String,
+    pub category: String,
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
 }
@@ -303,7 +323,7 @@ pub async fn totp_setup(
     user_id: i64,
 ) -> Result<Option<TotpSetupRow>, AppError> {
     let row = sqlx::query_as::<_, SetupSqlRow>(
-        "SELECT user_id, issuer, account_name, secret_ciphertext, secret_nonce
+        "SELECT user_id, issuer, account_name, category, secret_ciphertext, secret_nonce
          FROM totp_entries
          WHERE id = ? AND user_id = ?",
     )
@@ -331,6 +351,34 @@ pub async fn totp_secret(
     .await
     .map_err(error::from_db)?;
     Ok(row.map(Into::into))
+}
+
+pub async fn list_category_secrets(
+    pool: &SqlitePool,
+    user_id: i64,
+    category: &str,
+) -> Result<Vec<CategorySecretRow>, AppError> {
+    let rows = sqlx::query_as::<_, CategorySqlRow>(
+        "SELECT id, user_id, issuer, account_name, secret_ciphertext, secret_nonce
+         FROM totp_entries
+         WHERE user_id = ? AND category = ?
+         ORDER BY id",
+    )
+    .bind(user_id)
+    .bind(category)
+    .fetch_all(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+pub struct CategorySecretRow {
+    pub id: i64,
+    pub user_id: i64,
+    pub issuer: String,
+    pub account_name: String,
+    pub secret_ciphertext: Vec<u8>,
+    pub secret_nonce: Vec<u8>,
 }
 
 pub async fn delete_totp(pool: &SqlitePool, id: i64, user_id: i64) -> Result<bool, AppError> {
@@ -414,10 +462,22 @@ struct TotpSqlRow {
     user_id: i64,
     issuer: String,
     account_name: String,
+    category: String,
 }
 
 #[derive(sqlx::FromRow)]
 struct SetupSqlRow {
+    user_id: i64,
+    issuer: String,
+    account_name: String,
+    category: String,
+    secret_ciphertext: Vec<u8>,
+    secret_nonce: Vec<u8>,
+}
+
+#[derive(sqlx::FromRow)]
+struct CategorySqlRow {
+    id: i64,
     user_id: i64,
     issuer: String,
     account_name: String,
@@ -474,6 +534,7 @@ impl From<TotpSqlRow> for TotpRow {
             user_id: row.user_id,
             issuer: row.issuer,
             account_name: row.account_name,
+            category: row.category,
         }
     }
 }
@@ -481,6 +542,20 @@ impl From<TotpSqlRow> for TotpRow {
 impl From<SetupSqlRow> for TotpSetupRow {
     fn from(row: SetupSqlRow) -> Self {
         Self {
+            user_id: row.user_id,
+            issuer: row.issuer,
+            account_name: row.account_name,
+            category: row.category,
+            secret_ciphertext: row.secret_ciphertext,
+            secret_nonce: row.secret_nonce,
+        }
+    }
+}
+
+impl From<CategorySqlRow> for CategorySecretRow {
+    fn from(row: CategorySqlRow) -> Self {
+        Self {
+            id: row.id,
             user_id: row.user_id,
             issuer: row.issuer,
             account_name: row.account_name,

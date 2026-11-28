@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
@@ -94,6 +94,7 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         .route("/api/auth/me", get(me))
         .route("/api/auth/password", post(change_password))
         .route("/api/totp", get(list_totp).post(create_totp))
+        .route("/api/totp/qrs", get(list_category_qrs))
         .route("/api/totp/{id}/code", get(show_code))
         .route("/api/totp/{id}/qr", get(show_qr))
         .route("/api/totp/{id}", delete(delete_totp).patch(rename_totp))
@@ -138,8 +139,14 @@ struct PasswordChange {
 }
 
 #[derive(Deserialize)]
-struct RenameTotp {
-    account_name: String,
+struct UpdateTotp {
+    account_name: Option<String>,
+    category: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CategoryQuery {
+    category: String,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +155,7 @@ struct CreateTotp {
     account_name: Option<String>,
     secret: Option<String>,
     uri: Option<String>,
+    category: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +170,7 @@ struct TotpBody {
     id: i64,
     issuer: String,
     account_name: String,
+    category: String,
 }
 
 #[derive(Serialize)]
@@ -289,6 +298,7 @@ async fn list_totp(
             id: row.id,
             issuer: row.issuer,
             account_name: row.account_name,
+            category: row.category,
         })
         .collect();
     Ok(Json(json!({ "entries": entries })))
@@ -301,6 +311,7 @@ async fn create_totp(
 ) -> Result<Response, AppError> {
     require(&user.role, Permission::TotpWrite)?;
     let Json(body) = reject_json(body)?;
+    let category = checked_category(body.category.as_deref())?;
     let parsed = parse_create(body)?;
     if !permissions::can_touch_totp(&user.role, Permission::TotpWrite, user.id, user.id) {
         return Err(AppError::Forbidden("Not allowed."));
@@ -311,6 +322,7 @@ async fn create_totp(
         user.id,
         &parsed.issuer,
         &parsed.account_name,
+        &category,
         &ciphertext,
         &nonce,
     )
@@ -321,6 +333,7 @@ async fn create_totp(
             id,
             issuer: parsed.issuer,
             account_name: parsed.account_name,
+            category,
         }),
     )
         .into_response())
@@ -363,33 +376,74 @@ async fn show_qr(
     Ok(Json(json!({ "uri": uri })))
 }
 
+async fn list_category_qrs(
+    State(state): State<AppState>,
+    user: AuthUser,
+    query: Result<Query<CategoryQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::TotpRead)?;
+    let Query(query) = query.map_err(|_| {
+        AppError::BadRequest("Category is required and must be at most 32 characters.")
+    })?;
+    let category = checked_category(Some(&query.category))?;
+    let rows = db::list_category_secrets(&state.pool, user.id, &category).await?;
+    let mut entries = Vec::new();
+    for row in rows {
+        if !permissions::can_touch_totp(&user.role, Permission::TotpRead, user.id, row.user_id) {
+            continue;
+        }
+        let secret = crypto::decrypt(&state.totp_key, &row.secret_ciphertext, &row.secret_nonce)?;
+        entries.push(json!({
+            "id": row.id,
+            "issuer": row.issuer,
+            "account_name": row.account_name,
+            "uri": otpauth::provisioning_uri(&row.issuer, &row.account_name, &secret),
+        }));
+    }
+    Ok(Json(json!({ "category": category, "entries": entries })))
+}
+
 async fn rename_totp(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<i64>,
-    body: Result<Json<RenameTotp>, axum::extract::rejection::JsonRejection>,
+    body: Result<Json<UpdateTotp>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<TotpBody>, AppError> {
     require(&user.role, Permission::TotpWrite)?;
     let Json(body) = reject_json(body)?;
-    let account_name = body.account_name.trim();
-    otpauth::validate_label(account_name).map_err(|_| {
-        AppError::BadRequest("Account name is required and must be at most 64 characters.")
-    })?;
+    if body.account_name.is_none() && body.category.is_none() {
+        return Err(AppError::BadRequest("Nothing to update."));
+    }
     let existing = db::totp_setup(&state.pool, id, user.id)
         .await?
         .ok_or(AppError::NotFound)?;
     if !permissions::can_touch_totp(&user.role, Permission::TotpWrite, user.id, existing.user_id) {
         return Err(AppError::NotFound);
     }
-    if existing.account_name != account_name
-        && !db::rename_account(&state.pool, id, user.id, account_name).await?
-    {
-        return Err(AppError::NotFound);
+    let mut account_name = existing.account_name.clone();
+    let mut category = existing.category.clone();
+    if let Some(next) = body.account_name.as_deref() {
+        let next = next.trim();
+        otpauth::validate_label(next).map_err(|_| {
+            AppError::BadRequest("Account name is required and must be at most 64 characters.")
+        })?;
+        if next != account_name && !db::rename_account(&state.pool, id, user.id, next).await? {
+            return Err(AppError::NotFound);
+        }
+        account_name = next.to_string();
+    }
+    if let Some(next) = body.category.as_deref() {
+        let next = checked_category(Some(next))?;
+        if next != category && !db::set_category(&state.pool, id, user.id, &next).await? {
+            return Err(AppError::NotFound);
+        }
+        category = next;
     }
     Ok(Json(TotpBody {
         id,
         issuer: existing.issuer,
-        account_name: account_name.to_string(),
+        account_name,
+        category,
     }))
 }
 
@@ -514,6 +568,19 @@ async fn consistent_snapshot(state: &AppState) -> Result<Vec<u8>, AppError> {
         return Err(AppError::Internal);
     }
     Ok(bytes)
+}
+
+fn checked_category(value: Option<&str>) -> Result<String, AppError> {
+    let trimmed = value.unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return Ok("General".to_string());
+    }
+    if trimmed.chars().count() > 32 || trimmed.chars().any(|character| character.is_control()) {
+        return Err(AppError::BadRequest(
+            "Category is required and must be at most 32 characters.",
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn parse_create(body: CreateTotp) -> Result<ParsedTotp, AppError> {
