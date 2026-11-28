@@ -363,7 +363,13 @@ function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadin
   const label = el("h2", { className: "label" });
   const issuer = el("span", { className: "issuer", text: `${entry.issuer}:` });
   const accountBtn = el("button", { className: "account", type: "button", text: entry.account_name });
-  accountBtn.title = "Edit name";
+  const showName = (name: string): void => {
+    entry.account_name = name;
+    accountBtn.textContent = name;
+    accountBtn.title = name;
+    accountBtn.setAttribute("aria-label", `Edit name, ${name}`);
+  };
+  showName(entry.account_name);
   label.append(issuer, accountBtn);
 
   let editor: HTMLInputElement | null = null;
@@ -402,8 +408,7 @@ function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadin
       accountBtn.disabled = true;
       void api<TotpEntry>(`/api/totp/${entry.id}`, "PATCH", { account_name: next })
         .then((saved) => {
-          entry.account_name = saved.account_name;
-          accountBtn.textContent = saved.account_name;
+          showName(saved.account_name);
           issuer.textContent = `${saved.issuer}:`;
           error.hidden = true;
         })

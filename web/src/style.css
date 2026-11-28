@@ -318,7 +318,7 @@ button.icon svg {
 
 .entries {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   margin-bottom: 1rem;
 }
@@ -331,6 +331,7 @@ button.icon svg {
 .entries article {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   margin: 0;
   padding: 0.75rem 0.85rem;
 }
@@ -386,6 +387,11 @@ button.icon svg {
   gap: 0.35rem;
 }
 
+.card-top > .label {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .label {
   display: flex;
   align-items: baseline;
@@ -400,16 +406,20 @@ button.icon svg {
 
 .label .issuer {
   flex: 0 1 auto;
-  max-width: 46%;
+  min-width: 0;
+  max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 650;
 }
 
 .label .account {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  display: block;
   min-width: 0;
   width: auto;
+  max-width: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -430,6 +440,7 @@ button.icon svg {
 }
 
 .label input.account {
+  box-sizing: border-box;
   width: 100%;
   padding: 0.1rem 0.35rem;
   text-overflow: clip;
