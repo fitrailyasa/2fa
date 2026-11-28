@@ -77,6 +77,42 @@ header {
   margin-bottom: 1.5rem;
 }
 
+#app.signed-in {
+  display: grid;
+  grid-template-columns: 13.5rem minmax(0, 1fr);
+  grid-template-areas:
+    "head head"
+    "side main";
+  column-gap: 1.25rem;
+  row-gap: 1rem;
+  align-items: start;
+}
+
+#app.signed-in > header {
+  grid-area: head;
+  margin-bottom: 0;
+}
+
+#app.signed-in > main {
+  grid-area: main;
+  min-width: 0;
+}
+
+.sidebar {
+  grid-area: side;
+  position: sticky;
+  top: 1.25rem;
+  padding: 0.4rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+button.menu-toggle,
+.backdrop {
+  display: none;
+}
+
 .brand {
   display: flex;
   flex-direction: column;
@@ -113,8 +149,8 @@ header {
 
 nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 h1 {
@@ -227,13 +263,16 @@ button.active {
 }
 
 nav button {
-  padding: 0.4rem 0.7rem;
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
 }
 
 nav button.active {
   background: var(--accent);
   color: var(--accent-text);
-  border-color: transparent;
   outline: none;
 }
 
@@ -613,41 +652,62 @@ form.entry-form {
   header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "brand icons";
     align-items: center;
     gap: 0.65rem 0.5rem;
     margin-bottom: 1rem;
   }
 
-  header.with-nav {
-    grid-template-areas: "brand icons" "nav nav";
-  }
-
-  .brand {
-    grid-area: brand;
-  }
-
-  .tools {
-    display: contents;
-  }
-
-  .icon-bar {
-    grid-area: icons;
-  }
-
-  nav {
-    grid-area: nav;
+  #app.signed-in {
+    display: block;
     width: 100%;
-    flex-wrap: nowrap;
-    gap: 0.35rem;
   }
 
-  nav button {
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 0.5rem 0.2rem;
-    font-size: 0.8rem;
-    text-align: center;
+  #app.signed-in > header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    margin-bottom: 1rem;
+  }
+
+  .signed-in button.menu-toggle {
+    display: inline-flex;
+  }
+
+  .sidebar {
+    position: fixed;
+    z-index: 30;
+    top: 0;
+    left: 0;
+    height: 100%;
+    width: min(16rem, 84vw);
+    margin: 0;
+    padding:
+      max(0.85rem, env(safe-area-inset-top))
+      0.75rem
+      max(0.85rem, env(safe-area-inset-bottom));
+    border-radius: 0;
+    border-top: 0;
+    border-bottom: 0;
+    border-left: 0;
+    transform: translateX(-105%);
+    transition: transform 0.18s ease;
+  }
+
+  #app.signed-in.nav-open .sidebar {
+    transform: translateX(0);
+  }
+
+  #app.signed-in.nav-open .backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: rgb(0 0 0 / 45%);
+  }
+
+  body:has(#app.nav-open) {
+    overflow: hidden;
   }
 
   .tabs button,

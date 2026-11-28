@@ -39,10 +39,13 @@ function closeOpenMenu(): void {
   closeMenu = null;
 }
 
+let closeNav: (() => void) | null = null;
+
 document.addEventListener("click", () => closeOpenMenu());
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeOpenMenu();
+    closeNav?.();
   }
 });
 
@@ -162,30 +165,56 @@ function shell(view: View): HTMLElement {
   clearTimer();
   stopQrScan();
   closeOpenMenu();
+  closeNav = null;
+  root.classList.remove("nav-open", "signed-in");
   root.replaceChildren();
   const header = el("header");
-  if (currentUser) {
-    header.classList.add("with-nav");
-  }
   const brand = el("div", { className: "brand" });
   brand.append(el("strong", { text: "Authenticator" }));
   if (currentUser) {
     const who = el("span", { className: "who", text: currentUser.email });
     brand.append(who);
   }
-  header.append(brand);
-
-  const tools = el("div", { className: "tools" });
   const icons = el("div", { className: "icon-bar" });
   if (currentUser) {
+    root.classList.add("signed-in");
+    const sidebar = el("aside", { className: "sidebar" });
+    sidebar.id = "sidebar";
     const nav = el("nav");
-    nav.append(
-      navButton("Entries", "entries", view),
-      navButton("Password", "password", view),
-    );
+    nav.append(navButton("Entries", "entries", view), navButton("Password", "password", view));
     if (currentUser.role === "admin") {
       nav.append(navButton("Admin", "admin", view));
     }
+    sidebar.append(nav);
+    const backdrop = el("button", { className: "backdrop", type: "button" });
+    setButtonLabel(backdrop, "Close menu");
+    const menu = iconButton("Menu", "ghost icon menu-toggle", ["M4 7h16", "M4 12h16", "M4 17h16"]);
+    menu.setAttribute("aria-expanded", "false");
+    menu.setAttribute("aria-controls", "sidebar");
+    const mobileNav = window.matchMedia("(max-width: 640px)");
+    const syncDrawer = (open: boolean): void => {
+      const hide = mobileNav.matches && !open;
+      sidebar.toggleAttribute("inert", hide);
+      sidebar.setAttribute("aria-hidden", hide ? "true" : "false");
+    };
+    const setOpen = (open: boolean): void => {
+      const wasOpen = root.classList.contains("nav-open");
+      root.classList.toggle("nav-open", open);
+      menu.setAttribute("aria-expanded", open ? "true" : "false");
+      syncDrawer(open);
+      if (open) {
+        nav.querySelector("button")?.focus();
+      } else if (wasOpen) {
+        menu.focus();
+      }
+    };
+    syncDrawer(false);
+    mobileNav.addEventListener("change", () => syncDrawer(root.classList.contains("nav-open")));
+    menu.addEventListener("click", () => setOpen(!root.classList.contains("nav-open")));
+    backdrop.addEventListener("click", () => setOpen(false));
+    closeNav = () => setOpen(false);
+    header.append(menu);
+    root.append(sidebar, backdrop);
     const logout = iconButton("Sign out", "ghost icon", [
       "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
       "M16 17l5-5-5-5",
@@ -200,12 +229,10 @@ function shell(view: View): HTMLElement {
           render();
         });
     });
-    tools.append(nav);
     icons.append(logout);
   }
   icons.append(themeToggle());
-  tools.append(icons);
-  header.append(tools);
+  header.append(brand, icons);
 
   const main = el("main");
   main.className = view === "entries" || view === "admin" ? "wide" : "narrow";
@@ -214,7 +241,7 @@ function shell(view: View): HTMLElement {
 }
 
 function navButton(text: string, view: View, active: View): HTMLButtonElement {
-  const button = el("button", { text, type: "button", className: view === active ? "active" : "ghost" });
+  const button = el("button", { text, type: "button", className: view === active ? "active" : "" });
   button.addEventListener("click", () => {
     location.hash = `#/${view}`;
     render();
