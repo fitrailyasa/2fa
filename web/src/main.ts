@@ -141,6 +141,108 @@ function field(labelText: string, input: HTMLInputElement | HTMLTextAreaElement 
   return label;
 }
 
+let categoryNames: string[] = ["General"];
+
+function rememberCategories(entries: TotpEntry[]): void {
+  const names = new Set<string>(["General"]);
+  for (const entry of entries) {
+    const name = entry.category.trim();
+    if (name) {
+      names.add(name);
+    }
+  }
+  categoryNames = [...names].sort((left, right) => left.localeCompare(right));
+}
+
+function categoryPicker(input: HTMLInputElement): HTMLDivElement {
+  const wrap = el("div", { className: "combo" });
+  const list = el("ul", { className: "combo-list" });
+  list.hidden = true;
+  list.setAttribute("role", "listbox");
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  let active = -1;
+
+  const closeList = (): void => {
+    list.hidden = true;
+    list.replaceChildren();
+    input.setAttribute("aria-expanded", "false");
+    active = -1;
+  };
+
+  const paint = (): void => {
+    const query = input.value.trim().toLowerCase();
+    const found = categoryNames.filter((name) => query.length === 0 || name.toLowerCase().includes(query));
+    list.replaceChildren();
+    active = -1;
+    if (found.length === 0) {
+      closeList();
+      return;
+    }
+    for (const name of found) {
+      const option = el("li", { text: name });
+      option.setAttribute("role", "option");
+      option.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        input.value = name;
+        closeList();
+      });
+      list.append(option);
+    }
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+  };
+
+  const mark = (index: number): void => {
+    const options = Array.from(list.children);
+    active = index;
+    options.forEach((option, optionIndex) => {
+      option.classList.toggle("active", optionIndex === index);
+    });
+    options[index]?.scrollIntoView({ block: "nearest" });
+  };
+
+  input.addEventListener("focus", paint);
+  input.addEventListener("input", paint);
+  input.addEventListener("blur", closeList);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (list.hidden) {
+        paint();
+      }
+      const count = list.children.length;
+      if (count === 0) {
+        return;
+      }
+      event.preventDefault();
+      const next = event.key === "ArrowDown" ? active + 1 : active - 1;
+      mark((next + count) % count);
+      return;
+    }
+    if (event.key === "Enter" && !list.hidden && active >= 0) {
+      event.preventDefault();
+      input.value = list.children[active]?.textContent ?? input.value;
+      closeList();
+      return;
+    }
+    if (event.key === "Escape" && !list.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeList();
+    }
+  });
+
+  wrap.append(input, list);
+  return wrap;
+}
+
+function categoryField(input: HTMLInputElement): HTMLLabelElement {
+  const label = el("label");
+  label.append(document.createTextNode("Category"), categoryPicker(input));
+  return label;
+}
+
 function alertLine(): HTMLParagraphElement {
   const node = el("p", { className: "alert" });
   node.hidden = true;
@@ -370,6 +472,7 @@ function renderEntries(): void {
     clearTimer();
     void api<{ entries: TotpEntry[] }>("/api/totp")
       .then(async (body) => {
+        rememberCategories(body.entries);
         list.replaceChildren();
         if (body.entries.length === 0) {
           countdown.hidden = true;
@@ -583,7 +686,7 @@ function editCategory(entry: TotpEntry, error: HTMLParagraphElement, onChanged: 
   });
   const actions = el("div", { className: "dialog-actions" });
   actions.append(save, cancel);
-  dialog.append(el("h2", { text: "Category" }), field("Category", input), actions);
+  dialog.append(el("h2", { text: "Category" }), categoryField(input), actions);
   overlay.append(dialog);
   document.body.append(overlay);
   document.addEventListener("keydown", onKey);
@@ -951,7 +1054,7 @@ function addControls(
 
   const panel = el("div", { className: "add-panel" });
   panel.hidden = true;
-  panel.append(field("Category", category), scanBox, form);
+  panel.append(categoryField(category), scanBox, form);
 
   type AddMode = "camera" | "manual";
   let open: AddMode | null = null;
