@@ -31,6 +31,19 @@ applyTheme(localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark");
 
 let currentUser: SessionUser | null = null;
 let timer = 0;
+let closeMenu: (() => void) | null = null;
+
+function closeOpenMenu(): void {
+  closeMenu?.();
+  closeMenu = null;
+}
+
+document.addEventListener("click", () => closeOpenMenu());
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeOpenMenu();
+  }
+});
 
 function clearTimer(): void {
   if (timer !== 0) {
@@ -147,6 +160,7 @@ function report(node: HTMLParagraphElement, error: unknown): void {
 function shell(view: View): HTMLElement {
   clearTimer();
   stopQrScan();
+  closeOpenMenu();
   root.replaceChildren();
   const header = el("header");
   const brand = el("div", { className: "brand" });
@@ -190,10 +204,7 @@ function shell(view: View): HTMLElement {
 }
 
 function navButton(text: string, view: View, active: View): HTMLButtonElement {
-  const button = el("button", { text, type: "button" });
-  if (view === active) {
-    button.className = "active";
-  }
+  const button = el("button", { text, type: "button", className: view === active ? "active" : "ghost" });
   button.addEventListener("click", () => {
     location.hash = `#/${view}`;
     render();
@@ -309,8 +320,10 @@ function renderEntries(): void {
   const main = shell("entries");
   const error = alertLine();
   const list = el("div", { className: "entries" });
+  const head = el("div", { className: "page-head" });
   const countdown = el("p", { className: "countdown", text: "Loading codes…" });
-  main.append(el("h1", { text: "Entries" }), error, countdown, list, addForm(error, () => load()));
+  head.append(el("h1", { text: "Entries" }), countdown);
+  main.append(head, error, list, addForm(error, () => load()));
 
   function load(): void {
     clearTimer();
@@ -340,43 +353,117 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
 } {
   const root = el("article");
   root.dataset.id = String(entry.id);
-  const code = el("p", { className: "code", text: "------" });
+  const code = el("button", { className: "code", type: "button", text: "------" });
+  code.title = "Copy code";
+  code.setAttribute("aria-label", "Copy code");
+  code.addEventListener("click", () => copyCode(code));
   const bar = el("span");
   const meter = el("div", { className: "meter" });
   meter.append(bar);
-  const copy = iconButton("Copy", "ghost icon", [
-    "M9 9h10v10H9z",
-    "M5 15V5h10",
-  ]);
-  copy.addEventListener("click", () => {
-    const raw = code.dataset.code ?? "";
-    void navigator.clipboard.writeText(raw).then(
-      () => {
-        setButtonLabel(copy, "Copied");
-        window.setTimeout(() => setButtonLabel(copy, "Copy"), 1200);
+  const account = el("p", { className: "muted", text: entry.account_name });
+  const title = el("div");
+  title.append(el("h2", { text: entry.issuer }), account);
+  const menu = kebab([
+    {
+      label: "Copy",
+      onSelect: () => copyCode(code),
+    },
+    {
+      label: "Delete",
+      danger: true,
+      onSelect: () => {
+        if (!window.confirm(`Delete ${entry.issuer}?`)) {
+          return;
+        }
+        void api(`/api/totp/${entry.id}`, "DELETE")
+          .then(() => render())
+          .catch((reason: unknown) => report(error, reason));
       },
-      () => {
-        setButtonLabel(copy, "Copy failed");
-      },
-    );
-  });
-  const remove = iconButton("Delete", "danger icon", [
-    "M4 7h16",
-    "M9 7V4h6v3",
-    "M7 7l1 13h8l1-13",
+    },
   ]);
-  remove.addEventListener("click", () => {
-    if (!window.confirm(`Delete ${entry.issuer}?`)) {
+  const top = el("div", { className: "card-top" });
+  top.append(title, menu);
+  root.append(top, code, meter);
+  return { root, code, bar };
+}
+
+function copyCode(code: HTMLElement): void {
+  const raw = code.dataset.code ?? "";
+  if (raw.length === 0) {
+    return;
+  }
+  void navigator.clipboard.writeText(raw).then(
+    () => showCopyState(code, "Copied", true),
+    () => showCopyState(code, "Copy failed", false),
+  );
+}
+
+function showCopyState(code: HTMLElement, label: string, ok: boolean): void {
+  code.classList.toggle("copied", ok);
+  code.classList.toggle("copy-failed", !ok);
+  code.setAttribute("aria-label", label);
+  window.setTimeout(() => {
+    code.classList.remove("copied", "copy-failed");
+    code.setAttribute("aria-label", "Copy code");
+  }, 1200);
+}
+
+function kebab(items: Array<{ label: string; danger?: boolean; onSelect: () => void }>): HTMLElement {
+  const wrap = el("div", { className: "kebab" });
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost icon";
+  button.setAttribute("aria-label", "Actions");
+  button.setAttribute("aria-expanded", "false");
+  button.append(dotsIcon());
+  const menu = el("div", { className: "kebab-menu" });
+  menu.hidden = true;
+  menu.setAttribute("role", "menu");
+  const close = (): void => {
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    if (closeMenu === close) {
+      closeMenu = null;
+    }
+  };
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const willOpen = menu.hidden;
+    closeOpenMenu();
+    if (!willOpen) {
       return;
     }
-    void api(`/api/totp/${entry.id}`, "DELETE")
-      .then(() => render())
-      .catch((reason: unknown) => report(error, reason));
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    closeMenu = close;
   });
-  const actions = el("div", { className: "row actions" });
-  actions.append(copy, remove);
-  root.append(el("h2", { text: entry.issuer }), el("p", { className: "muted", text: entry.account_name }), code, meter, actions);
-  return { root, code, bar };
+  menu.addEventListener("click", (event) => event.stopPropagation());
+  for (const item of items) {
+    const row = el("button", { text: item.label, type: "button", className: item.danger ? "menu-danger" : "" });
+    row.setAttribute("role", "menuitem");
+    row.addEventListener("click", () => {
+      close();
+      item.onSelect();
+    });
+    menu.append(row);
+  }
+  wrap.append(button, menu);
+  return wrap;
+}
+
+function dotsIcon(): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const cy of ["6", "12", "18"]) {
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("cx", "12");
+    circle.setAttribute("cy", cy);
+    circle.setAttribute("r", "1.5");
+    circle.setAttribute("fill", "currentColor");
+    svg.append(circle);
+  }
+  return svg;
 }
 
 async function refresh(
@@ -430,7 +517,7 @@ function paintCountdown(
 ): void {
   const safe = Math.max(0, Math.min(60, remaining));
   countdown.dataset.remaining = String(safe);
-  countdown.textContent = `Valid for ${safe} seconds`;
+  countdown.textContent = `${safe}s left`;
   const width = `${(safe / 60) * 100}%`;
   for (const card of cards) {
     card.bar.style.width = width;
@@ -679,17 +766,20 @@ function renderAdmin(): void {
 
 function userRow(user: AdminUser, error: HTMLParagraphElement): HTMLTableRowElement {
   const row = document.createElement("tr");
-  for (const value of [
-    user.email,
-    user.role,
-    user.disabled ? "disabled" : "active",
-    `${user.created_at} UTC`,
-  ]) {
+  const fields: Array<[string, string]> = [
+    ["Email", user.email],
+    ["Role", user.role],
+    ["Status", user.disabled ? "disabled" : "active"],
+    ["Created", `${user.created_at} UTC`],
+  ];
+  for (const [label, value] of fields) {
     const cell = document.createElement("td");
+    cell.dataset.label = label;
     cell.textContent = value;
     row.append(cell);
   }
   const action = document.createElement("td");
+  action.dataset.label = "Action";
   if (currentUser && user.id !== currentUser.id) {
     const button = el("button", {
       text: user.disabled ? "Enable" : "Disable",
