@@ -267,6 +267,32 @@ pub async fn insert_totp(
     Ok(result.last_insert_rowid())
 }
 
+pub struct TotpSetupRow {
+    pub user_id: i64,
+    pub issuer: String,
+    pub account_name: String,
+    pub secret_ciphertext: Vec<u8>,
+    pub secret_nonce: Vec<u8>,
+}
+
+pub async fn totp_setup(
+    pool: &SqlitePool,
+    id: i64,
+    user_id: i64,
+) -> Result<Option<TotpSetupRow>, AppError> {
+    let row = sqlx::query_as::<_, SetupSqlRow>(
+        "SELECT user_id, issuer, account_name, secret_ciphertext, secret_nonce
+         FROM totp_entries
+         WHERE id = ? AND user_id = ?",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(row.map(Into::into))
+}
+
 pub async fn totp_secret(
     pool: &SqlitePool,
     id: i64,
@@ -369,6 +395,15 @@ struct TotpSqlRow {
 }
 
 #[derive(sqlx::FromRow)]
+struct SetupSqlRow {
+    user_id: i64,
+    issuer: String,
+    account_name: String,
+    secret_ciphertext: Vec<u8>,
+    secret_nonce: Vec<u8>,
+}
+
+#[derive(sqlx::FromRow)]
 struct SecretSqlRow {
     user_id: i64,
     secret_ciphertext: Vec<u8>,
@@ -417,6 +452,18 @@ impl From<TotpSqlRow> for TotpRow {
             user_id: row.user_id,
             issuer: row.issuer,
             account_name: row.account_name,
+        }
+    }
+}
+
+impl From<SetupSqlRow> for TotpSetupRow {
+    fn from(row: SetupSqlRow) -> Self {
+        Self {
+            user_id: row.user_id,
+            issuer: row.issuer,
+            account_name: row.account_name,
+            secret_ciphertext: row.secret_ciphertext,
+            secret_nonce: row.secret_nonce,
         }
     }
 }

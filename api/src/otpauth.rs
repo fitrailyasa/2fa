@@ -6,6 +6,27 @@ pub struct ParsedTotp {
     pub secret: Vec<u8>,
 }
 
+pub fn provisioning_uri(issuer: &str, account_name: &str, secret: &[u8]) -> String {
+    let encoded = BASE32_NOPAD.encode(secret);
+    let label = percent_encode(&format!("{issuer}:{account_name}"));
+    let issuer_query = percent_encode(issuer);
+    format!(
+        "otpauth://totp/{label}?secret={encoded}&issuer={issuer_query}&algorithm=SHA1&digits=6&period=60"
+    )
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 pub fn decode_secret(input: &str) -> Result<Vec<u8>, &'static str> {
     let cleaned: String = input
         .chars()

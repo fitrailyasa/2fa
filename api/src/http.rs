@@ -95,6 +95,7 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         .route("/api/auth/password", post(change_password))
         .route("/api/totp", get(list_totp).post(create_totp))
         .route("/api/totp/{id}/code", get(show_code))
+        .route("/api/totp/{id}/qr", get(show_qr))
         .route("/api/totp/{id}", delete(delete_totp))
         .route("/api/admin/users", get(list_users))
         .route("/api/admin/users/{id}/disable", post(disable_user))
@@ -338,6 +339,23 @@ async fn show_code(
         "code": totp::totp_code(&secret, now),
         "seconds_remaining": totp::seconds_remaining(now),
     })))
+}
+
+async fn show_qr(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::TotpRead)?;
+    let row = db::totp_setup(&state.pool, id, user.id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !permissions::can_touch_totp(&user.role, Permission::TotpRead, user.id, row.user_id) {
+        return Err(AppError::NotFound);
+    }
+    let secret = crypto::decrypt(&state.totp_key, &row.secret_ciphertext, &row.secret_nonce)?;
+    let uri = otpauth::provisioning_uri(&row.issuer, &row.account_name, &secret);
+    Ok(Json(json!({ "uri": uri })))
 }
 
 async fn delete_totp(

@@ -321,6 +321,39 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     let next = totp_code(b"12345678901234567890", now + 60);
     assert!(code == expected || code == previous || code == next);
 
+    let (status, _, qr_body) = call(
+        &app,
+        "GET",
+        &format!("/api/totp/{entry_id}/qr"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let qr_json = json_body(&qr_body);
+    let qr_uri = qr_json["uri"].as_str().unwrap();
+    assert!(qr_uri.starts_with("otpauth://totp/"));
+    assert!(qr_uri.contains(SECRET_B32));
+    assert!(qr_uri.contains("period=60"));
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/totp/{entry_id}/qr"),
+        Some(&other),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/totp/{entry_id}/qr"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
     let (status, _, _) = call(
         &app,
         "GET",

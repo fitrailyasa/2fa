@@ -99,6 +99,13 @@ header {
   gap: 0.5rem;
 }
 
+.icon-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 0 0 auto;
+}
+
 .who,
 .muted {
   color: var(--muted);
@@ -411,6 +418,43 @@ button.icon svg {
   color: var(--danger);
 }
 
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgb(0 0 0 / 55%);
+}
+
+.dialog {
+  width: min(20rem, 100%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 1rem;
+}
+
+.dialog img {
+  display: block;
+  width: min(16rem, 100%);
+  height: auto;
+  margin: 0.75rem auto 1rem;
+  background: #fff;
+  border-radius: 8px;
+}
+
+.dialog-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.dialog-actions button {
+  flex: 1;
+}
+
 .alert,
 .ok {
   margin: 0 0 1rem;
@@ -502,25 +546,53 @@ form.entry-form {
   }
 
   header {
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "brand icons";
+    align-items: center;
+    gap: 0.65rem 0.5rem;
     margin-bottom: 1rem;
   }
 
-  .tools,
+  header.with-nav {
+    grid-template-areas: "brand icons" "nav nav";
+  }
+
+  .brand {
+    grid-area: brand;
+  }
+
+  .tools {
+    display: contents;
+  }
+
+  .icon-bar {
+    grid-area: icons;
+  }
+
   nav {
+    grid-area: nav;
     width: 100%;
-    justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 0.35rem;
   }
 
-  nav {
-    flex-direction: row;
+  nav button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0.5rem 0.2rem;
+    font-size: 0.8rem;
+    text-align: center;
   }
 
-  nav button,
   .tabs button,
-  button.icon,
   td button {
     width: auto;
+  }
+
+  button.icon {
+    width: 2.75rem;
+    height: 2.75rem;
   }
 
   .row {

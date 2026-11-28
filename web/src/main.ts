@@ -1,6 +1,7 @@
 import { ApiError, api, downloadExport } from "./api";
 import type { AdminUser, SessionUser, TotpCode, TotpEntry } from "./api";
 import type { ScanEntry } from "./scan";
+import QRCode from "qrcode";
 import { startQrScan, stopQrScan } from "./scan";
 
 function requireAppRoot(): HTMLDivElement {
@@ -163,6 +164,9 @@ function shell(view: View): HTMLElement {
   closeOpenMenu();
   root.replaceChildren();
   const header = el("header");
+  if (currentUser) {
+    header.classList.add("with-nav");
+  }
   const brand = el("div", { className: "brand" });
   brand.append(el("strong", { text: "Authenticator" }));
   if (currentUser) {
@@ -172,6 +176,7 @@ function shell(view: View): HTMLElement {
   header.append(brand);
 
   const tools = el("div", { className: "tools" });
+  const icons = el("div", { className: "icon-bar" });
   if (currentUser) {
     const nav = el("nav");
     nav.append(
@@ -181,7 +186,11 @@ function shell(view: View): HTMLElement {
     if (currentUser.role === "admin") {
       nav.append(navButton("Admin", "admin", view));
     }
-    const logout = el("button", { text: "Sign out", type: "button", className: "ghost" });
+    const logout = iconButton("Sign out", "ghost icon", [
+      "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
+      "M16 17l5-5-5-5",
+      "M21 12H9",
+    ]);
     logout.addEventListener("click", () => {
       void api("/api/auth/logout", "POST")
         .catch(() => undefined)
@@ -191,10 +200,11 @@ function shell(view: View): HTMLElement {
           render();
         });
     });
-    nav.append(logout);
     tools.append(nav);
+    icons.append(logout);
   }
-  tools.append(themeToggle());
+  icons.append(themeToggle());
+  tools.append(icons);
   header.append(tools);
 
   const main = el("main");
@@ -369,6 +379,18 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
       onSelect: () => copyCode(code),
     },
     {
+      label: "Preview QR",
+      onSelect: () => {
+        void showEntryQr(entry, error, false);
+      },
+    },
+    {
+      label: "Download QR",
+      onSelect: () => {
+        void showEntryQr(entry, error, true);
+      },
+    },
+    {
       label: "Delete",
       danger: true,
       onSelect: () => {
@@ -385,6 +407,71 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
   top.append(title, menu);
   root.append(top, code, meter);
   return { root, code, bar };
+}
+
+async function showEntryQr(entry: TotpEntry, error: HTMLParagraphElement, downloadOnly: boolean): Promise<void> {
+  try {
+    const body = await api<{ uri: string }>(`/api/totp/${entry.id}/qr`);
+    const image = await QRCode.toDataURL(body.uri, {
+      margin: 1,
+      width: 320,
+      errorCorrectionLevel: "M",
+    });
+    if (downloadOnly) {
+      saveQr(image, entry.issuer, entry.account_name);
+      return;
+    }
+    openQrPreview(entry.issuer, entry.account_name, image);
+  } catch (reason) {
+    report(error, reason);
+  }
+}
+
+function openQrPreview(issuer: string, account: string, imageUrl: string): void {
+  document.querySelector(".overlay")?.remove();
+  const overlay = el("div", { className: "overlay" });
+  const dialog = el("div", { className: "dialog" });
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-label", `QR code for ${issuer}`);
+  const image = document.createElement("img");
+  image.src = imageUrl;
+  image.alt = `QR code for ${issuer}`;
+  const download = el("button", { text: "Download", type: "button" });
+  download.addEventListener("click", () => saveQr(imageUrl, issuer, account));
+  const close = el("button", { text: "Close", type: "button", className: "ghost" });
+  const closePreview = (): void => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      closePreview();
+    }
+  };
+  close.addEventListener("click", closePreview);
+  overlay.addEventListener("click", closePreview);
+  dialog.addEventListener("click", (event) => event.stopPropagation());
+  const actions = el("div", { className: "dialog-actions" });
+  actions.append(download, close);
+  dialog.append(el("h2", { text: issuer }), el("p", { className: "muted", text: account }), image, actions);
+  overlay.append(dialog);
+  document.body.append(overlay);
+  document.addEventListener("keydown", onKey);
+}
+
+function saveQr(imageUrl: string, issuer: string, account: string): void {
+  const link = document.createElement("a");
+  link.href = imageUrl;
+  link.download = qrFileName(issuer, account);
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+function qrFileName(issuer: string, account: string): string {
+  const name = `${issuer}-${account}.png`.replace(/[^\w.-]+/g, "-").replace(/-+/g, "-");
+  return name === ".png" ? "totp.png" : name;
 }
 
 function copyCode(code: HTMLElement): void {
