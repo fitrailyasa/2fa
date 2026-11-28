@@ -332,8 +332,11 @@ function renderEntries(): void {
   const list = el("div", { className: "entries" });
   const head = el("div", { className: "page-head" });
   const countdown = el("p", { className: "countdown", text: "Loading codes…" });
-  head.append(el("h1", { text: "Entries" }), countdown);
-  main.append(head, error, list, addForm(error, () => load()));
+  const adding = addControls(error, () => load());
+  const tools = el("div", { className: "head-tools" });
+  tools.append(adding.actions, countdown);
+  head.append(el("h1", { text: "Entries" }), tools);
+  main.append(head, error, adding.panel, list);
 
   function load(): void {
     clearTimer();
@@ -611,7 +614,20 @@ function paintCountdown(
   }
 }
 
-function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElement {
+function addControls(
+  error: HTMLParagraphElement,
+  onAdded: () => void,
+): { actions: HTMLDivElement; panel: HTMLDivElement } {
+  const camera = iconButton("Scan QR", "ghost icon", [
+    "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z",
+    "M15 13a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+  ]);
+  const manual = iconButton("Add manually", "ghost icon", [
+    "M12 20h9",
+    "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z",
+  ]);
+  const actions = el("div", { className: "icon-bar" });
+  actions.append(camera, manual);
   const mode = el("select");
   const secretOption = el("option", { text: "Secret Base32" });
   secretOption.value = "secret";
@@ -649,114 +665,150 @@ function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElem
     uri.required = useUri;
   });
 
-  const scanStatus = el("p", { className: "muted", text: "Scan an otpauth QR code. The entry is saved automatically." });
+  const idleStatus = "Point the camera at the QR code. The entry is saved automatically.";
+  const scanStatus = el("p", { className: "muted", text: idleStatus });
   const video = el("video", { className: "preview" });
-  video.hidden = true;
   video.muted = true;
   video.autoplay = true;
   video.playsInline = true;
-  const scan = el("button", { text: "Scan QR", type: "button", className: "ghost" });
-  const stopScan = el("button", { text: "Stop", type: "button", className: "ghost" });
-  stopScan.hidden = true;
-  const scanActions = el("div", { className: "row" });
-  scanActions.append(scan, stopScan);
+  const scanBox = el("div", { className: "scan-box" });
+  scanBox.append(video, scanStatus);
 
-  const setScanning = (on: boolean): void => {
-    scan.hidden = on;
-    stopScan.hidden = !on;
-    video.hidden = !on;
-  };
+  const submit = el("button", { text: "Add", type: "submit" });
+  const form = el("form", { className: "entry-form" });
+  form.append(field("Method", mode), issuerField, accountField, secretField, uriField, submit);
 
-  const idleStatus = "Scan an otpauth QR code. The entry is saved automatically.";
+  const panel = el("div", { className: "add-panel" });
+  panel.hidden = true;
+  panel.append(scanBox, form);
+
+  type AddMode = "camera" | "manual";
+  let open: AddMode | null = null;
   let saving = false;
 
-  scan.addEventListener("click", () => {
-    error.hidden = true;
-    scanStatus.textContent = "Point the camera at the QR code.";
-    setScanning(true);
+  const setBusy = (busy: boolean): void => {
+    camera.disabled = busy;
+    manual.disabled = busy;
+    submit.disabled = busy;
+  };
+
+  const markOpen = (next: AddMode | null): void => {
+    camera.classList.toggle("active", next === "camera");
+    manual.classList.toggle("active", next === "manual");
+    camera.setAttribute("aria-pressed", next === "camera" ? "true" : "false");
+    manual.setAttribute("aria-pressed", next === "manual" ? "true" : "false");
+  };
+
+  const close = (): void => {
+    stopQrScan();
+    open = null;
+    panel.hidden = true;
+    scanBox.hidden = true;
+    form.hidden = true;
+    markOpen(null);
+  };
+
+  const beginScan = (): void => {
+    scanStatus.textContent = idleStatus;
     startQrScan(video, {
       onCode: (entries) => {
-        if (saving) {
+        if (saving || open !== "camera") {
           return;
         }
         saving = true;
-        setScanning(false);
-        scan.disabled = true;
-        submit.disabled = true;
+        setBusy(true);
         scanStatus.textContent = "Saving the entry…";
         void saveScanned(entries)
           .then((saved) => {
-            scanStatus.textContent = saved.count === 1 ? "Entry saved." : `Saved ${saved.count} entries.`;
-            if (saved.count > 0) {
-              onAdded();
-            }
             if (saved.failure) {
               report(error, saved.failure);
             }
+            if (saved.count > 0) {
+              close();
+              onAdded();
+            } else if (open === "camera") {
+              beginScan();
+            }
           })
           .catch((reason: unknown) => {
-            scanStatus.textContent = idleStatus;
             report(error, reason);
+            if (open === "camera") {
+              beginScan();
+            }
           })
           .finally(() => {
             saving = false;
-            scan.disabled = false;
-            submit.disabled = false;
+            setBusy(false);
           });
       },
       onReject: (message) => {
         scanStatus.textContent = message;
       },
       onError: (message) => {
-        setScanning(false);
-        scanStatus.textContent = idleStatus;
+        scanStatus.textContent = message;
         showError(error, new ApiError(0, message));
       },
     });
-  });
-  stopScan.addEventListener("click", () => {
+  };
+
+  camera.addEventListener("click", () => {
+    if (saving) {
+      return;
+    }
+    if (open === "camera") {
+      close();
+      return;
+    }
+    error.hidden = true;
     stopQrScan();
-    setScanning(false);
-    scanStatus.textContent = idleStatus;
+    open = "camera";
+    panel.hidden = false;
+    scanBox.hidden = false;
+    form.hidden = true;
+    markOpen("camera");
+    beginScan();
   });
 
-  const submit = el("button", { text: "Add", type: "submit" });
-  const form = el("form", { className: "entry-form" });
-  form.append(
-    el("h2", { text: "Add entry" }),
-    scanActions,
-    video,
-    scanStatus,
-    field("Method", mode),
-    issuerField,
-    accountField,
-    secretField,
-    uriField,
-    submit,
-  );
+  manual.addEventListener("click", () => {
+    if (saving) {
+      return;
+    }
+    if (open === "manual") {
+      close();
+      return;
+    }
+    error.hidden = true;
+    stopQrScan();
+    open = "manual";
+    panel.hidden = false;
+    scanBox.hidden = true;
+    form.hidden = false;
+    markOpen("manual");
+  });
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    submit.disabled = true;
+    setBusy(true);
     const payload =
       mode.value === "uri"
         ? { uri: uri.value }
         : { issuer: issuer.value, account_name: account.value, secret: secret.value };
     void api("/api/totp", "POST", payload)
       .then(() => {
-        stopQrScan();
-        setScanning(false);
         form.reset();
         mode.value = "secret";
         mode.dispatchEvent(new Event("change"));
-        scanStatus.textContent = "Scan an otpauth QR code. The entry is saved automatically.";
+        close();
         onAdded();
       })
       .catch((reason: unknown) => report(error, reason))
       .finally(() => {
-        submit.disabled = false;
+        setBusy(false);
       });
   });
-  return form;
+
+  markOpen(null);
+  return { actions, panel };
 }
 
 async function saveScanned(entries: ScanEntry[]): Promise<{ count: number; failure: unknown }> {
