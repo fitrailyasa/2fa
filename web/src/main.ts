@@ -463,8 +463,57 @@ function renderEntries(): void {
   const adding = addControls(error, () => load());
   const tools = el("div", { className: "head-tools" });
   tools.append(adding.actions, countdown);
-  head.append(el("h1", { text: "Entries" }), tools);
-  main.append(head, error, adding.panel, list);
+  const search = el("input", { type: "search", className: "entry-search", placeholder: "Search name or platform" });
+  search.setAttribute("aria-label", "Search by name or platform");
+  search.autocomplete = "off";
+  search.spellcheck = false;
+  const searchLabel = el("label", { className: "search" });
+  searchLabel.append(search);
+  head.append(el("h1", { text: "Entries" }), searchLabel, tools);
+  const emptySearch = el("p", { className: "muted", text: "No matching entries." });
+  emptySearch.hidden = true;
+  main.append(head, error, adding.panel, list, emptySearch);
+  let appliedQuery = "";
+
+  function setCategoryOpen(section: HTMLElement, open: boolean): void {
+    section.classList.toggle("collapsed", !open);
+    const panel = section.querySelector<HTMLElement>(".entries");
+    const toggle = section.querySelector<HTMLButtonElement>(".category-toggle");
+    if (panel) {
+      panel.hidden = !open;
+    }
+    toggle?.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function applyFilter(forceExpand: boolean): void {
+    const query = search.value.trim().toLowerCase();
+    const expandMatches = query.length > 0 && (forceExpand || query !== appliedQuery);
+    appliedQuery = query;
+    const sections = Array.from(list.querySelectorAll<HTMLElement>("section.category"));
+    let shown = 0;
+    for (const section of sections) {
+      let matches = 0;
+      for (const card of Array.from(section.querySelectorAll<HTMLElement>("article"))) {
+        const issuer = card.dataset.issuer ?? "";
+        const account = card.dataset.account ?? "";
+        const hit = query.length === 0 || `${issuer}: ${account}`.toLowerCase().includes(query);
+        card.hidden = !hit;
+        if (hit) {
+          matches += 1;
+        }
+      }
+      section.hidden = matches === 0;
+      shown += matches;
+      if (query.length === 0) {
+        setCategoryOpen(section, section.dataset.open === "true");
+      } else if (expandMatches && matches > 0) {
+        setCategoryOpen(section, true);
+      }
+    }
+    emptySearch.hidden = sections.length === 0 || shown > 0 || query.length === 0;
+  }
+
+  search.addEventListener("input", () => applyFilter(false));
 
   function load(): void {
     clearTimer();
@@ -472,6 +521,7 @@ function renderEntries(): void {
       .then(async (body) => {
         rememberCategories(body.entries);
         list.replaceChildren();
+        emptySearch.hidden = true;
         if (body.entries.length === 0) {
           countdown.hidden = true;
           list.append(el("p", { className: "muted", text: "No entries yet." }));
@@ -486,11 +536,34 @@ function renderEntries(): void {
           grouped.set(name, bucket);
         }
         const cards: Array<{ code: HTMLElement; root: HTMLElement; bar: HTMLElement }> = [];
+        let categoryIndex = 0;
         for (const name of [...grouped.keys()].sort((left, right) => left.localeCompare(right))) {
-          const section = el("section", { className: "category" });
+          const section = el("section", { className: "category collapsed" });
+          section.dataset.open = "false";
           const heading = el("div", { className: "category-head" });
-          const preview = el("button", { text: "Preview QR", type: "button", className: "ghost" });
-          const download = el("button", { text: "Download QR", type: "button", className: "ghost" });
+          const panelId = `category-panel-${categoryIndex}`;
+          categoryIndex += 1;
+          const toggle = el("button", { type: "button", className: "category-toggle" });
+          toggle.setAttribute("aria-expanded", "false");
+          toggle.setAttribute("aria-controls", panelId);
+          toggle.append(svgIcon(["M6 9l6 6 6-6"]), el("span", { text: name }));
+          toggle.addEventListener("click", () => {
+            const panel = section.querySelector<HTMLElement>(".entries");
+            const next = panel?.hidden !== false;
+            section.dataset.open = next ? "true" : "false";
+            setCategoryOpen(section, next);
+          });
+          const title = el("h2");
+          title.append(toggle);
+          const preview = iconButton("Preview QR", "ghost icon", [
+            "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z",
+            "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+          ]);
+          const download = iconButton("Download QR", "ghost icon", [
+            "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+            "M7 10l5 5 5-5",
+            "M12 15V3",
+          ]);
           preview.addEventListener("click", () => {
             void showCategoryQr(name, error, false);
           });
@@ -499,14 +572,19 @@ function renderEntries(): void {
           });
           const actions = el("div", { className: "category-actions" });
           actions.append(preview, download);
-          heading.append(el("h2", { text: name }), actions);
+          heading.append(title, actions);
           const grid = el("div", { className: "entries" });
-          const groupCards = (grouped.get(name) ?? []).map((entry) => entryCard(entry, error, () => load()));
+          grid.id = panelId;
+          grid.hidden = true;
+          const groupCards = (grouped.get(name) ?? []).map((entry) =>
+            entryCard(entry, error, () => load(), () => applyFilter(false)),
+          );
           grid.append(...groupCards.map((card) => card.root));
           cards.push(...groupCards);
           section.append(heading, grid);
           list.append(section);
         }
+        applyFilter(true);
         await refresh(cards, countdown, error);
       })
       .catch((reason: unknown) => report(error, reason));
@@ -515,7 +593,11 @@ function renderEntries(): void {
   load();
 }
 
-function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadingElement {
+function accountLabel(
+  entry: TotpEntry,
+  error: HTMLParagraphElement,
+  onLabeled: () => void,
+): HTMLHeadingElement {
   const label = el("h2", { className: "label" });
   const issuer = el("span", { className: "issuer", text: `${entry.issuer}:` });
   const accountBtn = el("button", { className: "account", type: "button", text: entry.account_name });
@@ -524,6 +606,10 @@ function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadin
     accountBtn.textContent = name;
     accountBtn.title = name;
     accountBtn.setAttribute("aria-label", `Edit name, ${name}`);
+    const card = accountBtn.closest("article");
+    if (card instanceof HTMLElement) {
+      card.dataset.account = name;
+    }
   };
   showName(entry.account_name);
   label.append(issuer, accountBtn);
@@ -566,7 +652,12 @@ function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadin
         .then((saved) => {
           showName(saved.account_name);
           issuer.textContent = `${saved.issuer}:`;
+          const card = accountBtn.closest("article");
+          if (card instanceof HTMLElement) {
+            card.dataset.issuer = saved.issuer;
+          }
           error.hidden = true;
+          onLabeled();
         })
         .catch((reason: unknown) => report(error, reason))
         .finally(() => {
@@ -590,13 +681,20 @@ function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadin
   return label;
 }
 
-function entryCard(entry: TotpEntry, error: HTMLParagraphElement, onChanged: () => void): {
+function entryCard(
+  entry: TotpEntry,
+  error: HTMLParagraphElement,
+  onChanged: () => void,
+  onLabeled: () => void,
+): {
   root: HTMLElement;
   code: HTMLElement;
   bar: HTMLElement;
 } {
   const root = el("article");
   root.dataset.id = String(entry.id);
+  root.dataset.issuer = entry.issuer;
+  root.dataset.account = entry.account_name;
   const code = el("button", { className: "code", type: "button", text: "------" });
   code.title = "Copy code";
   code.setAttribute("aria-label", "Copy code");
@@ -604,7 +702,7 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement, onChanged: () 
   const bar = el("span");
   const meter = el("div", { className: "meter" });
   meter.append(bar);
-  const label = accountLabel(entry, error);
+  const label = accountLabel(entry, error, onLabeled);
   const menu = kebab([
     {
       label: "Copy",

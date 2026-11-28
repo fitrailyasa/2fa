@@ -171,10 +171,17 @@ h1 {
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem 1rem;
   margin-bottom: 1rem;
+}
+
+.page-head .search {
+  flex: 1 1 16rem;
+  min-width: min(100%, 14rem);
+  margin: 0;
 }
 
 .page-head h1,
@@ -588,10 +595,54 @@ button.icon svg {
 }
 
 .category-head h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.category-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.2rem 0.35rem;
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.category-toggle:hover {
+  background: var(--meter);
+}
+
+.category-toggle span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.category-toggle svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+
+.category.collapsed .category-toggle svg {
+  transform: rotate(-90deg);
+}
+
+.category.collapsed .category-head {
+  margin-bottom: 0;
 }
 
 .category-actions {
@@ -854,9 +905,13 @@ form.entry-form {
   }
 
   .page-head {
-    flex-wrap: wrap;
     align-items: flex-start;
     gap: 0.2rem 0.75rem;
+  }
+
+  .page-head .search {
+    flex: 1 1 100%;
+    order: 3;
   }
 
   .entries button.code {
