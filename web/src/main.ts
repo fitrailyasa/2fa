@@ -244,7 +244,7 @@ function renderLogin(): void {
   const error = alertLine();
   const title = el("h1", { text: "Sign in" });
   const signInTab = el("button", { text: "Sign in", type: "button", className: "active" });
-  const registerTab = el("button", { text: "Create account", type: "button" });
+  const registerTab = el("button", { text: "Sign up", type: "button" });
   const tabs = el("div", { className: "tabs" });
   tabs.setAttribute("role", "tablist");
   signInTab.setAttribute("role", "tab");
@@ -288,7 +288,7 @@ function renderLogin(): void {
   regPassword.autocomplete = "new-password";
   regPassword.required = true;
   regPassword.minLength = 8;
-  const regSubmit = el("button", { text: "Create account", type: "submit" });
+  const regSubmit = el("button", { text: "Sign up", type: "submit" });
   const register = el("form");
   register.hidden = true;
   register.append(field("Email", regEmail), field("Password", regPassword), regSubmit);
@@ -317,7 +317,7 @@ function renderLogin(): void {
     registerTab.className = signingIn ? "" : "active";
     signInTab.setAttribute("aria-selected", signingIn ? "true" : "false");
     registerTab.setAttribute("aria-selected", signingIn ? "false" : "true");
-    title.textContent = signingIn ? "Sign in" : "Create account";
+    title.textContent = signingIn ? "Sign in" : "Sign up";
     error.hidden = true;
   };
   signInTab.addEventListener("click", () => show(true));
