@@ -6,8 +6,11 @@ COPY src ./src
 RUN cargo build --release
 
 FROM debian:bookworm-slim
-RUN useradd --create-home --uid 10001 app
+RUN useradd --create-home --uid 10001 app \
+ && mkdir -p /data \
+ && chown app:app /data
 COPY --from=build /src/target/release/authenticator /usr/local/bin/authenticator
-USER app
+COPY entrypoint.sh /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 EXPOSE 8080
-CMD ["authenticator"]
+ENTRYPOINT ["/entrypoint.sh"]
