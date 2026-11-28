@@ -44,6 +44,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -573,16 +577,22 @@ button.icon svg {
   inset: 0;
   z-index: 20;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   padding: 1rem;
+  overflow: auto;
   background: rgb(0 0 0 / 55%);
 }
 
 .groups {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 0.75rem;
+}
+
+.category {
+  border: 1px solid var(--line);
+  border-radius: 12px;
 }
 
 .category-head {
@@ -591,7 +601,21 @@ button.icon svg {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-bottom: 0.65rem;
+  margin: 0;
+  padding: 0.35rem 0.55rem 0.35rem 0.25rem;
+}
+
+.category:not(.collapsed) > .category-head {
+  border-bottom: 1px solid var(--line);
+}
+
+.category > .entries {
+  margin: 0;
+  padding: 0.85rem 0.75rem;
+}
+
+.category.collapsed > .entries {
+  display: none;
 }
 
 .category-head h2 {
@@ -618,11 +642,25 @@ button.icon svg {
   background: var(--meter);
 }
 
-.category-toggle span {
+.category-toggle .category-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.category-count {
+  flex: 0 0 auto;
+  min-width: 1.4rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 650;
+  line-height: 1.4;
+  text-align: center;
 }
 
 .category-toggle svg {
@@ -641,10 +679,6 @@ button.icon svg {
   transform: rotate(-90deg);
 }
 
-.category.collapsed .category-head {
-  margin-bottom: 0;
-}
-
 .category-actions {
   display: flex;
   flex: 0 0 auto;
@@ -657,6 +691,10 @@ button.icon svg {
 
 .dialog {
   width: min(20rem, 100%);
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  margin-block: auto;
+  overflow: auto;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -664,7 +702,10 @@ button.icon svg {
 }
 
 .dialog.sheet {
+  display: flex;
+  flex-direction: column;
   width: min(42rem, 100%);
+  overflow: hidden;
 }
 
 .qr-grid {
@@ -672,6 +713,18 @@ button.icon svg {
   grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
   gap: 0.75rem;
   margin: 0.75rem 0 1rem;
+}
+
+.dialog.sheet .qr-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 1rem;
+  min-height: 0;
+  max-height: min(70vh, calc(100dvh - 11rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .qr-grid figure {
@@ -709,6 +762,14 @@ button.icon svg {
 
 .dialog img.migration {
   width: min(22rem, 100%);
+}
+
+.dialog.sheet .qr-grid img.migration {
+  width: min(20rem, 100%);
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+  flex: 0 0 auto;
 }
 
 .dialog-actions {

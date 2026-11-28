@@ -543,10 +543,14 @@ function renderEntries(): void {
           const heading = el("div", { className: "category-head" });
           const panelId = `category-panel-${categoryIndex}`;
           categoryIndex += 1;
+          const total = (grouped.get(name) ?? []).length;
           const toggle = el("button", { type: "button", className: "category-toggle" });
           toggle.setAttribute("aria-expanded", "false");
           toggle.setAttribute("aria-controls", panelId);
-          toggle.append(svgIcon(["M6 9l6 6 6-6"]), el("span", { text: name }));
+          toggle.setAttribute("aria-label", `${name}, ${total} ${total === 1 ? "key" : "keys"}`);
+          const count = el("span", { className: "category-count", text: String(total) });
+          count.title = total === 1 ? "1 key" : `${total} keys`;
+          toggle.append(svgIcon(["M6 9l6 6 6-6"]), el("span", { className: "category-name", text: name }), count);
           toggle.addEventListener("click", () => {
             const panel = section.querySelector<HTMLElement>(".entries");
             const next = panel?.hidden !== false;
