@@ -6,6 +6,8 @@ COPY . .
 RUN npm run build
 
 FROM nginx:1.27-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY 05-server-name.envsh /docker-entrypoint.d/05-server-name.envsh
+RUN sed -i 's/\r$//' /docker-entrypoint.d/05-server-name.envsh /etc/nginx/templates/default.conf.template
 COPY --from=build /src/dist /usr/share/nginx/html
 EXPOSE 5173

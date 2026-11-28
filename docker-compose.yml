@@ -16,6 +16,8 @@ services:
   web:
     build:
       context: ./web
+    environment:
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:5173}
     ports:
       - "5173:5173"
     depends_on:
