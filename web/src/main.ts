@@ -1,0 +1,525 @@
+import { ApiError, api, downloadExport } from "./api";
+import type { AdminUser, SessionUser, TotpCode, TotpEntry } from "./api";
+
+function requireAppRoot(): HTMLDivElement {
+  const found = document.querySelector<HTMLDivElement>("#app");
+  if (!found) {
+    throw new Error("Application root was not found.");
+  }
+  return found;
+}
+
+const root = requireAppRoot();
+
+type View = "login" | "entries" | "password" | "admin";
+
+let currentUser: SessionUser | null = null;
+let timer = 0;
+
+function clearTimer(): void {
+  if (timer !== 0) {
+    window.clearInterval(timer);
+    timer = 0;
+  }
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  options: {
+    text?: string;
+    className?: string;
+    type?: string;
+    placeholder?: string;
+  } = {},
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (options.text !== undefined) {
+    node.textContent = options.text;
+  }
+  if (options.className) {
+    node.className = options.className;
+  }
+  if (
+    options.type &&
+    (node instanceof HTMLInputElement || node instanceof HTMLButtonElement)
+  ) {
+    node.type = options.type;
+  }
+  if (options.placeholder && (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement)) {
+    node.placeholder = options.placeholder;
+  }
+  return node;
+}
+
+function field(labelText: string, input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): HTMLLabelElement {
+  const label = el("label");
+  label.append(document.createTextNode(labelText), input);
+  return label;
+}
+
+function alertLine(): HTMLParagraphElement {
+  const node = el("p", { className: "alert" });
+  node.hidden = true;
+  return node;
+}
+
+function showError(node: HTMLParagraphElement, error: unknown): void {
+  node.hidden = false;
+  node.textContent = error instanceof ApiError ? error.message : "Something went wrong.";
+}
+
+function report(node: HTMLParagraphElement, error: unknown): void {
+  if (error instanceof ApiError && error.status === 401 && error.message === "Session is not valid.") {
+    currentUser = null;
+    location.hash = "#/login";
+    render();
+    return;
+  }
+  showError(node, error);
+}
+
+function shell(view: View): HTMLElement {
+  clearTimer();
+  root.replaceChildren();
+  const header = el("header");
+  const brand = el("div", { className: "brand" });
+  brand.append(el("strong", { text: "Authenticator" }));
+  if (currentUser) {
+    const who = el("span", { className: "who", text: currentUser.email });
+    brand.append(who);
+  }
+  header.append(brand);
+
+  if (currentUser) {
+    const nav = el("nav");
+    nav.append(
+      navButton("Entries", "entries", view),
+      navButton("Password", "password", view),
+    );
+    if (currentUser.role === "admin") {
+      nav.append(navButton("Admin", "admin", view));
+    }
+    const logout = el("button", { text: "Sign out", type: "button", className: "ghost" });
+    logout.addEventListener("click", () => {
+      void api("/api/auth/logout", "POST")
+        .catch(() => undefined)
+        .finally(() => {
+          currentUser = null;
+          location.hash = "#/login";
+          render();
+        });
+    });
+    nav.append(logout);
+    header.append(nav);
+  }
+
+  const main = el("main");
+  root.append(header, main);
+  return main;
+}
+
+function navButton(text: string, view: View, active: View): HTMLButtonElement {
+  const button = el("button", { text, type: "button" });
+  if (view === active) {
+    button.className = "active";
+  }
+  button.addEventListener("click", () => {
+    location.hash = `#/${view}`;
+    render();
+  });
+  return button;
+}
+
+function render(): void {
+  const requested = location.hash.replace("#/", "") as View;
+  if (!currentUser) {
+    renderLogin();
+    return;
+  }
+  if (requested === "password") {
+    renderPassword();
+    return;
+  }
+  if (requested === "admin" && currentUser.role === "admin") {
+    renderAdmin();
+    return;
+  }
+  renderEntries();
+}
+
+function renderLogin(): void {
+  const main = shell("login");
+  const error = alertLine();
+  main.append(el("h1", { text: "Sign in" }), error);
+
+  const email = el("input", { type: "email", placeholder: "name@example.com" });
+  email.autocomplete = "username";
+  email.required = true;
+  const password = el("input", { type: "password" });
+  password.autocomplete = "current-password";
+  password.required = true;
+  password.minLength = 8;
+  const submit = el("button", { text: "Sign in", type: "submit" });
+  const form = el("form");
+  form.append(field("Email", email), field("Password", password), submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    void api<SessionUser>("/api/auth/login", "POST", {
+      email: email.value,
+      password: password.value,
+    })
+      .then((user) => {
+        currentUser = user;
+        location.hash = "#/entries";
+        render();
+      })
+      .catch((reason: unknown) => {
+        report(error, reason);
+        submit.disabled = false;
+      });
+  });
+
+  const regEmail = el("input", { type: "email", placeholder: "name@example.com" });
+  regEmail.autocomplete = "username";
+  regEmail.required = true;
+  const regPassword = el("input", { type: "password" });
+  regPassword.autocomplete = "new-password";
+  regPassword.required = true;
+  regPassword.minLength = 8;
+  const regSubmit = el("button", { text: "Create account", type: "submit" });
+  const register = el("form");
+  register.append(field("Email", regEmail), field("Password", regPassword), regSubmit);
+  register.addEventListener("submit", (event) => {
+    event.preventDefault();
+    regSubmit.disabled = true;
+    void api<SessionUser>("/api/auth/register", "POST", {
+      email: regEmail.value,
+      password: regPassword.value,
+    })
+      .then((user) => {
+        currentUser = user;
+        location.hash = "#/entries";
+        render();
+      })
+      .catch((reason: unknown) => {
+        report(error, reason);
+        regSubmit.disabled = false;
+      });
+  });
+
+  main.append(form, el("h2", { text: "Create account" }), register);
+}
+
+function renderEntries(): void {
+  const main = shell("entries");
+  const error = alertLine();
+  const list = el("div", { className: "stack" });
+  const countdown = el("p", { className: "countdown", text: "Loading codes…" });
+  main.append(el("h1", { text: "Entries" }), error, countdown, list, addForm(error, () => load()));
+
+  function load(): void {
+    clearTimer();
+    void api<{ entries: TotpEntry[] }>("/api/totp")
+      .then(async (body) => {
+        list.replaceChildren();
+        if (body.entries.length === 0) {
+          countdown.hidden = true;
+          list.append(el("p", { className: "muted", text: "No entries yet." }));
+          return;
+        }
+        countdown.hidden = false;
+        const cards = body.entries.map((entry) => entryCard(entry, error));
+        list.append(...cards.map((card) => card.root));
+        await refresh(cards, countdown, error);
+      })
+      .catch((reason: unknown) => report(error, reason));
+  }
+
+  load();
+}
+
+function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
+  root: HTMLElement;
+  code: HTMLElement;
+  bar: HTMLElement;
+} {
+  const root = el("article");
+  root.dataset.id = String(entry.id);
+  const code = el("p", { className: "code", text: "------" });
+  const bar = el("span");
+  const meter = el("div", { className: "meter" });
+  meter.append(bar);
+  const copy = el("button", { text: "Copy", type: "button", className: "ghost" });
+  copy.addEventListener("click", () => {
+    const raw = code.dataset.code ?? "";
+    void navigator.clipboard.writeText(raw).then(
+      () => {
+        copy.textContent = "Copied";
+      },
+      () => {
+        copy.textContent = "Copy failed";
+      },
+    );
+  });
+  const remove = el("button", { text: "Delete", type: "button", className: "danger" });
+  remove.addEventListener("click", () => {
+    if (!window.confirm(`Delete ${entry.issuer}?`)) {
+      return;
+    }
+    void api(`/api/totp/${entry.id}`, "DELETE")
+      .then(() => render())
+      .catch((reason: unknown) => report(error, reason));
+  });
+  const actions = el("div", { className: "row" });
+  actions.append(copy, remove);
+  root.append(el("h2", { text: entry.issuer }), el("p", { className: "muted", text: entry.account_name }), code, meter, actions);
+  return { root, code, bar };
+}
+
+async function refresh(
+  cards: Array<{ code: HTMLElement; root: HTMLElement; bar: HTMLElement }>,
+  countdown: HTMLParagraphElement,
+  error: HTMLParagraphElement,
+): Promise<void> {
+  let remaining = 30;
+  await Promise.all(
+    cards.map(async (card, index) => {
+      const entryId = card.root.dataset.id;
+      if (!entryId) {
+        return;
+      }
+      const body = await api<TotpCode>(`/api/totp/${entryId}/code`);
+      const code = body.code;
+      card.code.dataset.code = code;
+      card.code.textContent = `${code.slice(0, 3)} ${code.slice(3)}`;
+      if (index === 0) {
+        remaining = body.seconds_remaining;
+      }
+    }),
+  );
+  startCountdown(cards, countdown, remaining, error);
+}
+
+function startCountdown(
+  cards: Array<{ code: HTMLElement; root: HTMLElement; bar: HTMLElement }>,
+  countdown: HTMLParagraphElement,
+  seconds: number,
+  error: HTMLParagraphElement,
+): void {
+  clearTimer();
+  paintCountdown(cards, countdown, seconds);
+  timer = window.setInterval(() => {
+    const next = Number(countdown.dataset.remaining ?? "0") - 1;
+    if (next <= 0) {
+      clearTimer();
+      countdown.textContent = "Refreshing codes…";
+      void refresh(cards, countdown, error).catch((reason: unknown) => report(error, reason));
+      return;
+    }
+    paintCountdown(cards, countdown, next);
+  }, 1000);
+}
+
+function paintCountdown(
+  cards: Array<{ bar: HTMLElement }>,
+  countdown: HTMLParagraphElement,
+  remaining: number,
+): void {
+  const safe = Math.max(0, Math.min(30, remaining));
+  countdown.dataset.remaining = String(safe);
+  countdown.textContent = `Valid for ${safe} seconds`;
+  const width = `${(safe / 30) * 100}%`;
+  for (const card of cards) {
+    card.bar.style.width = width;
+  }
+}
+
+function addForm(error: HTMLParagraphElement, onAdded: () => void): HTMLFormElement {
+  const mode = el("select");
+  const secretOption = el("option", { text: "Secret Base32" });
+  secretOption.value = "secret";
+  const uriOption = el("option", { text: "URI otpauth" });
+  uriOption.value = "uri";
+  mode.append(secretOption, uriOption);
+
+  const issuer = el("input", { type: "text", placeholder: "GitHub" });
+  issuer.required = true;
+  issuer.maxLength = 64;
+  const account = el("input", { type: "text", placeholder: "name" });
+  account.required = true;
+  account.maxLength = 64;
+  const secret = el("input", { type: "text", placeholder: "BASE32" });
+  secret.required = true;
+  secret.autocomplete = "off";
+  secret.spellcheck = false;
+  const uri = el("textarea", { placeholder: "otpauth://totp/..." });
+  uri.required = false;
+  const issuerField = field("Issuer", issuer);
+  const accountField = field("Account name", account);
+  const secretField = field("Secret", secret);
+  const uriField = field("URI", uri);
+  uriField.hidden = true;
+
+  mode.addEventListener("change", () => {
+    const useUri = mode.value === "uri";
+    issuerField.hidden = useUri;
+    accountField.hidden = useUri;
+    secretField.hidden = useUri;
+    uriField.hidden = !useUri;
+    issuer.required = !useUri;
+    account.required = !useUri;
+    secret.required = !useUri;
+    uri.required = useUri;
+  });
+
+  const submit = el("button", { text: "Add", type: "submit" });
+  const form = el("form");
+  form.append(el("h2", { text: "Add entry" }), field("Method", mode), issuerField, accountField, secretField, uriField, submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    const payload =
+      mode.value === "uri"
+        ? { uri: uri.value }
+        : { issuer: issuer.value, account_name: account.value, secret: secret.value };
+    void api("/api/totp", "POST", payload)
+      .then(() => {
+        form.reset();
+        mode.value = "secret";
+        mode.dispatchEvent(new Event("change"));
+        onAdded();
+      })
+      .catch((reason: unknown) => report(error, reason))
+      .finally(() => {
+        submit.disabled = false;
+      });
+  });
+  return form;
+}
+
+function renderPassword(): void {
+  const main = shell("password");
+  const error = alertLine();
+  const ok = el("p", { className: "ok", text: "Password updated." });
+  ok.hidden = true;
+  const oldPassword = el("input", { type: "password" });
+  oldPassword.autocomplete = "current-password";
+  oldPassword.required = true;
+  const newPassword = el("input", { type: "password" });
+  newPassword.autocomplete = "new-password";
+  newPassword.required = true;
+  newPassword.minLength = 8;
+  const submit = el("button", { text: "Save", type: "submit" });
+  const form = el("form");
+  form.append(field("Current password", oldPassword), field("New password", newPassword), submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    ok.hidden = true;
+    void api("/api/auth/password", "POST", {
+      old_password: oldPassword.value,
+      new_password: newPassword.value,
+    })
+      .then(() => {
+        form.reset();
+        ok.hidden = false;
+      })
+      .catch((reason: unknown) => report(error, reason))
+      .finally(() => {
+        submit.disabled = false;
+      });
+  });
+  main.append(el("h1", { text: "Change password" }), error, ok, form);
+}
+
+function renderAdmin(): void {
+  const main = shell("admin");
+  const error = alertLine();
+  const wrap = el("div", { className: "table-wrap" });
+  const download = el("button", { text: "Download database", type: "button" });
+  download.addEventListener("click", () => {
+    download.disabled = true;
+    void downloadExport()
+      .catch((reason: unknown) => report(error, reason))
+      .finally(() => {
+        download.disabled = false;
+      });
+  });
+  main.append(el("h1", { text: "Users" }), error, download, wrap);
+
+  void api<{ users: AdminUser[] }>("/api/admin/users")
+    .then((body) => {
+      if (body.users.length === 0) {
+        wrap.append(el("p", { className: "muted", text: "No users." }));
+        return;
+      }
+      const table = document.createElement("table");
+      const head = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      for (const label of ["Email", "Role", "Status", "Created", "Action"]) {
+        const cell = document.createElement("th");
+        cell.textContent = label;
+        headRow.append(cell);
+      }
+      head.append(headRow);
+      const tableBody = document.createElement("tbody");
+      for (const user of body.users) {
+        tableBody.append(userRow(user, error));
+      }
+      table.append(head, tableBody);
+      wrap.append(table);
+    })
+    .catch((reason: unknown) => report(error, reason));
+}
+
+function userRow(user: AdminUser, error: HTMLParagraphElement): HTMLTableRowElement {
+  const row = document.createElement("tr");
+  for (const value of [
+    user.email,
+    user.role,
+    user.disabled ? "disabled" : "active",
+    `${user.created_at} UTC`,
+  ]) {
+    const cell = document.createElement("td");
+    cell.textContent = value;
+    row.append(cell);
+  }
+  const action = document.createElement("td");
+  if (currentUser && user.id !== currentUser.id) {
+    const button = el("button", {
+      text: user.disabled ? "Enable" : "Disable",
+      type: "button",
+      className: user.disabled ? "" : "danger",
+    });
+    button.addEventListener("click", () => {
+      const command = user.disabled ? "enable" : "disable";
+      button.disabled = true;
+      void api(`/api/admin/users/${user.id}/${command}`, "POST")
+        .then(() => render())
+        .catch((reason: unknown) => {
+          report(error, reason);
+          button.disabled = false;
+        });
+    });
+    action.append(button);
+  }
+  row.append(action);
+  return row;
+}
+
+void api<SessionUser>("/api/auth/me")
+  .then((user) => {
+    currentUser = user;
+    if (!location.hash) {
+      location.hash = "#/entries";
+    }
+  })
+  .catch(() => {
+    currentUser = null;
+    location.hash = "#/login";
+  })
+  .finally(() => {
+    window.addEventListener("hashchange", render);
+    render();
+  });

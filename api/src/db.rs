@@ -1,0 +1,432 @@
+use std::path::Path;
+use std::time::Duration;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::SqliteQueryResult;
+use sqlx::SqlitePool;
+
+use crate::error::{self, AppError};
+use crate::password;
+
+pub struct LoginAccount {
+    pub id: i64,
+    pub email: String,
+    pub password_hash: String,
+    pub role: String,
+    pub disabled_at: Option<String>,
+}
+
+pub struct SessionAccount {
+    pub id: i64,
+    pub email: String,
+    pub role: String,
+    pub disabled_at: Option<String>,
+}
+
+pub struct DirectoryUser {
+    pub id: i64,
+    pub email: String,
+    pub role: String,
+    pub disabled_at: Option<String>,
+    pub created_at: String,
+}
+
+pub struct TotpRow {
+    pub id: i64,
+    pub user_id: i64,
+    pub issuer: String,
+    pub account_name: String,
+}
+
+pub struct TotpSecretRow {
+    pub user_id: i64,
+    pub secret_ciphertext: Vec<u8>,
+    pub secret_nonce: Vec<u8>,
+}
+
+pub fn now_utc() -> String {
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+pub fn session_expiry() -> String {
+    (chrono::Utc::now() + chrono::TimeDelta::hours(12))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+pub async fn connect(path: &Path) -> Result<SqlitePool, String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("failed to create the database directory: {error}"))?;
+        }
+    }
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(5));
+    SqlitePoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await
+        .map_err(|error| format!("failed to open the database: {error}"))
+}
+
+pub async fn migrate(pool: &SqlitePool) -> Result<(), String> {
+    sqlx::migrate!("./migrations")
+        .run(pool)
+        .await
+        .map_err(|error| format!("migration failed: {error}"))
+}
+
+pub async fn seed_admin(pool: &SqlitePool, email: &str, password: &str) -> Result<(), String> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(pool)
+        .await
+        .map_err(|error| format!("failed to count users: {error}"))?;
+    if count > 0 {
+        return Ok(());
+    }
+    let hash = password::hash_password(password).map_err(|_| "failed to prepare the admin account".to_string())?;
+    sqlx::query(
+        "INSERT INTO users (email, password_hash, role, created_at)
+         VALUES (?, ?, 'admin', datetime('now'))",
+    )
+    .bind(email)
+    .bind(hash)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("failed to create the admin account: {error}"))?;
+    tracing::info!("initial admin created");
+    Ok(())
+}
+
+pub async fn insert_user(pool: &SqlitePool, email: &str, password_hash: &str) -> Result<i64, AppError> {
+    let result = sqlx::query(
+        "INSERT INTO users (email, password_hash, role, created_at)
+         VALUES (?, ?, 'user', datetime('now'))",
+    )
+    .bind(email)
+    .bind(password_hash)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        if error::is_unique(&error) {
+            AppError::Conflict("Email is already registered.")
+        } else {
+            error::from_db(error)
+        }
+    })?;
+    Ok(result.last_insert_rowid())
+}
+
+pub async fn find_login(pool: &SqlitePool, email: &str) -> Result<Option<LoginAccount>, AppError> {
+    let row = sqlx::query_as::<_, LoginRow>(
+        "SELECT id, email, password_hash, role, disabled_at FROM users WHERE email = ?",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(row.map(Into::into))
+}
+
+pub async fn find_session(
+    pool: &SqlitePool,
+    token_hash: &str,
+    now: &str,
+) -> Result<Option<SessionAccount>, AppError> {
+    let row = sqlx::query_as::<_, SessionRow>(
+        "SELECT u.id, u.email, u.role, u.disabled_at
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? AND s.expires_at > ?",
+    )
+    .bind(token_hash)
+    .bind(now)
+    .fetch_optional(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(row.map(Into::into))
+}
+
+pub async fn insert_session(
+    pool: &SqlitePool,
+    user_id: i64,
+    token_hash: &str,
+    expires_at: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO sessions (user_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, datetime('now'))",
+    )
+    .bind(user_id)
+    .bind(token_hash)
+    .bind(expires_at)
+    .execute(pool)
+    .await
+    .map_err(error::from_db)?;
+    let now = now_utc();
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    Ok(())
+}
+
+pub async fn delete_session(pool: &SqlitePool, token_hash: &str) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(token_hash)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    Ok(())
+}
+
+pub async fn delete_other_sessions(
+    pool: &SqlitePool,
+    user_id: i64,
+    keep_token_hash: &str,
+) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+        .bind(user_id)
+        .bind(keep_token_hash)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    Ok(())
+}
+
+pub async fn delete_user_sessions(pool: &SqlitePool, user_id: i64) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    Ok(())
+}
+
+pub async fn update_password(
+    pool: &SqlitePool,
+    user_id: i64,
+    password_hash: &str,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+        .bind(password_hash)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    Ok(())
+}
+
+pub async fn list_totp(pool: &SqlitePool, user_id: i64) -> Result<Vec<TotpRow>, AppError> {
+    let rows = sqlx::query_as::<_, TotpSqlRow>(
+        "SELECT id, user_id, issuer, account_name
+         FROM totp_entries
+         WHERE user_id = ?
+         ORDER BY id",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+pub async fn insert_totp(
+    pool: &SqlitePool,
+    user_id: i64,
+    issuer: &str,
+    account_name: &str,
+    ciphertext: &[u8],
+    nonce: &[u8],
+) -> Result<i64, AppError> {
+    let result = sqlx::query(
+        "INSERT INTO totp_entries
+            (user_id, issuer, account_name, secret_ciphertext, secret_nonce, created_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now'))",
+    )
+    .bind(user_id)
+    .bind(issuer)
+    .bind(account_name)
+    .bind(ciphertext)
+    .bind(nonce)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        if error::is_unique(&error) {
+            AppError::Conflict("That label already exists.")
+        } else {
+            error::from_db(error)
+        }
+    })?;
+    Ok(result.last_insert_rowid())
+}
+
+pub async fn totp_secret(
+    pool: &SqlitePool,
+    id: i64,
+    user_id: i64,
+) -> Result<Option<TotpSecretRow>, AppError> {
+    let row = sqlx::query_as::<_, SecretSqlRow>(
+        "SELECT user_id, secret_ciphertext, secret_nonce
+         FROM totp_entries
+         WHERE id = ? AND user_id = ?",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(row.map(Into::into))
+}
+
+pub async fn delete_totp(pool: &SqlitePool, id: i64, user_id: i64) -> Result<bool, AppError> {
+    let result = sqlx::query("DELETE FROM totp_entries WHERE id = ? AND user_id = ?")
+        .bind(id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn list_users(pool: &SqlitePool) -> Result<Vec<DirectoryUser>, AppError> {
+    let rows = sqlx::query_as::<_, DirectorySqlRow>(
+        "SELECT id, email, role, disabled_at, created_at FROM users ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+pub async fn set_disabled(pool: &SqlitePool, user_id: i64, disabled: bool) -> Result<bool, AppError> {
+    let result: SqliteQueryResult = if disabled {
+        sqlx::query(
+            "UPDATE users
+             SET disabled_at = COALESCE(disabled_at, datetime('now'))
+             WHERE id = ?",
+        )
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?
+    } else {
+        sqlx::query("UPDATE users SET disabled_at = NULL WHERE id = ?")
+            .bind(user_id)
+            .execute(pool)
+            .await
+            .map_err(error::from_db)?
+    };
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn password_hash_for(pool: &SqlitePool, user_id: i64) -> Result<Option<String>, AppError> {
+    sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(error::from_db)
+}
+
+#[derive(sqlx::FromRow)]
+struct LoginRow {
+    id: i64,
+    email: String,
+    password_hash: String,
+    role: String,
+    disabled_at: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct SessionRow {
+    id: i64,
+    email: String,
+    role: String,
+    disabled_at: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct DirectorySqlRow {
+    id: i64,
+    email: String,
+    role: String,
+    disabled_at: Option<String>,
+    created_at: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct TotpSqlRow {
+    id: i64,
+    user_id: i64,
+    issuer: String,
+    account_name: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct SecretSqlRow {
+    user_id: i64,
+    secret_ciphertext: Vec<u8>,
+    secret_nonce: Vec<u8>,
+}
+
+impl From<LoginRow> for LoginAccount {
+    fn from(row: LoginRow) -> Self {
+        Self {
+            id: row.id,
+            email: row.email,
+            password_hash: row.password_hash,
+            role: row.role,
+            disabled_at: row.disabled_at,
+        }
+    }
+}
+
+impl From<SessionRow> for SessionAccount {
+    fn from(row: SessionRow) -> Self {
+        Self {
+            id: row.id,
+            email: row.email,
+            role: row.role,
+            disabled_at: row.disabled_at,
+        }
+    }
+}
+
+impl From<DirectorySqlRow> for DirectoryUser {
+    fn from(row: DirectorySqlRow) -> Self {
+        Self {
+            id: row.id,
+            email: row.email,
+            role: row.role,
+            disabled_at: row.disabled_at,
+            created_at: row.created_at,
+        }
+    }
+}
+
+impl From<TotpSqlRow> for TotpRow {
+    fn from(row: TotpSqlRow) -> Self {
+        Self {
+            id: row.id,
+            user_id: row.user_id,
+            issuer: row.issuer,
+            account_name: row.account_name,
+        }
+    }
+}
+
+impl From<SecretSqlRow> for TotpSecretRow {
+    fn from(row: SecretSqlRow) -> Self {
+        Self {
+            user_id: row.user_id,
+            secret_ciphertext: row.secret_ciphertext,
+            secret_nonce: row.secret_nonce,
+        }
+    }
+}

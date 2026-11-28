@@ -1,0 +1,561 @@
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
+use axum::http::header::{self, HeaderValue};
+use axum::http::request::Parts;
+use axum::http::{Method, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::config::Config;
+use crate::crypto;
+use crate::db;
+use crate::error::AppError;
+use crate::otpauth::{self, ParsedTotp};
+use crate::password;
+use crate::permissions::{self, Permission};
+use crate::rate_limit::LoginLimiter;
+use crate::session;
+use crate::state::AppState;
+use crate::totp;
+
+const LOGIN_FAILURE: &str = "Incorrect email or password.";
+
+struct AuthUser {
+    id: i64,
+    email: String,
+    role: String,
+    token_hash: String,
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let header = parts
+            .headers
+            .get(header::COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(AppError::Unauthorized("Session is not valid."))?;
+        let token = session::read_cookie(header).ok_or(AppError::Unauthorized("Session is not valid."))?;
+        let token_hash = session::token_hash(&token);
+        let account = db::find_session(&state.pool, &token_hash, &db::now_utc())
+            .await?
+            .ok_or(AppError::Unauthorized("Session is not valid."))?;
+        if account.disabled_at.is_some() {
+            return Err(AppError::Unauthorized("Session is not valid."));
+        }
+        Ok(Self {
+            id: account.id,
+            email: account.email,
+            role: account.role,
+            token_hash,
+        })
+    }
+}
+
+pub async fn build_app(config: Config) -> Result<Router, String> {
+    let pool = db::connect(&config.sqlite_path).await?;
+    db::migrate(&pool).await?;
+    db::seed_admin(&pool, &config.admin_email, &config.admin_password).await?;
+
+    let origin = config
+        .app_origin
+        .parse::<HeaderValue>()
+        .map_err(|_| "APP_ORIGIN cannot be used as a header.".to_string())?;
+    let cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::AllowOrigin::exact(origin))
+        .allow_methods([Method::GET, Method::POST, Method::DELETE])
+        .allow_headers([header::CONTENT_TYPE])
+        .expose_headers([header::CONTENT_DISPOSITION])
+        .allow_credentials(true);
+
+    let state = AppState {
+        pool,
+        totp_key: config.totp_enc_key,
+        cookie_secure: config.cookie_secure,
+        limiter: LoginLimiter::new(),
+    };
+
+    let router = Router::new()
+        .route("/api/auth/register", post(register))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/me", get(me))
+        .route("/api/auth/password", post(change_password))
+        .route("/api/totp", get(list_totp).post(create_totp))
+        .route("/api/totp/{id}/code", get(show_code))
+        .route("/api/totp/{id}", delete(delete_totp))
+        .route("/api/admin/users", get(list_users))
+        .route("/api/admin/users/{id}/disable", post(disable_user))
+        .route("/api/admin/users/{id}/enable", post(enable_user))
+        .route("/api/admin/export", get(export_db))
+        .fallback(unknown)
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn(log_request))
+        .layer(cors)
+        .with_state(state);
+    Ok(router)
+}
+
+async fn log_request(request: Request<Body>, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    tracing::info!(%method, %path, status = %response.status(), "request");
+    response
+}
+
+async fn unknown() -> AppError {
+    AppError::NotFound
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    old_password: String,
+    new_password: String,
+}
+
+#[derive(Deserialize)]
+struct CreateTotp {
+    issuer: Option<String>,
+    account_name: Option<String>,
+    secret: Option<String>,
+    uri: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UserBody {
+    id: i64,
+    email: String,
+    role: String,
+}
+
+#[derive(Serialize)]
+struct TotpBody {
+    id: i64,
+    issuer: String,
+    account_name: String,
+}
+
+#[derive(Serialize)]
+struct AdminUserBody {
+    id: i64,
+    email: String,
+    role: String,
+    disabled: bool,
+    created_at: String,
+}
+
+async fn register(
+    State(state): State<AppState>,
+    body: Result<Json<Credentials>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, AppError> {
+    let Json(body) = reject_json(body)?;
+    let email = checked_email(&body.email)?;
+    checked_password(&body.password)?;
+    let hash = password::hash_password(&body.password)?;
+    let user_id = db::insert_user(&state.pool, &email, &hash).await?;
+    let token = open_session(&state, user_id).await?;
+    json_with_cookie(
+        StatusCode::CREATED,
+        UserBody {
+            id: user_id,
+            email,
+            role: "user".to_string(),
+        },
+        &session::set_cookie(&token, state.cookie_secure),
+    )
+}
+
+async fn login(
+    State(state): State<AppState>,
+    body: Result<Json<Credentials>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, AppError> {
+    let Json(body) = reject_json(body)?;
+    let email = checked_email(&body.email)?;
+    checked_password(&body.password)?;
+    if state.limiter.is_limited(&email) {
+        return Err(AppError::TooMany);
+    }
+
+    let account = db::find_login(&state.pool, &email).await?;
+    let valid = match &account {
+        Some(account) => password::verify_password(&body.password, &account.password_hash)?,
+        None => {
+            let _ = password::hash_password(&body.password)?;
+            false
+        }
+    };
+    let Some(account) = account else {
+        state.limiter.record_failure(&email);
+        return Err(AppError::Unauthorized(LOGIN_FAILURE));
+    };
+    if !valid || account.disabled_at.is_some() {
+        state.limiter.record_failure(&email);
+        return Err(AppError::Unauthorized(LOGIN_FAILURE));
+    }
+
+    state.limiter.reset(&email);
+    let token = open_session(&state, account.id).await?;
+    json_with_cookie(
+        StatusCode::OK,
+        UserBody {
+            id: account.id,
+            email: account.email,
+            role: account.role,
+        },
+        &session::set_cookie(&token, state.cookie_secure),
+    )
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Response, AppError> {
+    db::delete_session(&state.pool, &user.token_hash).await?;
+    json_with_cookie(
+        StatusCode::OK,
+        json!({ "ok": true }),
+        &session::clear_cookie(state.cookie_secure),
+    )
+}
+
+async fn me(user: AuthUser) -> Json<UserBody> {
+    Json(UserBody {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+    })
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<PasswordChange>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, AppError> {
+    let Json(body) = reject_json(body)?;
+    checked_password(&body.new_password)?;
+    let current = db::password_hash_for(&state.pool, user.id)
+        .await?
+        .ok_or(AppError::Unauthorized("Session is not valid."))?;
+    if !password::verify_password(&body.old_password, &current)? {
+        return Err(AppError::Unauthorized("Current password is incorrect."));
+    }
+    let hash = password::hash_password(&body.new_password)?;
+    db::update_password(&state.pool, user.id, &hash).await?;
+    db::delete_other_sessions(&state.pool, user.id, &user.token_hash).await?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn list_totp(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::TotpRead)?;
+    let rows = db::list_totp(&state.pool, user.id).await?;
+    let entries: Vec<TotpBody> = rows
+        .into_iter()
+        .filter(|row| {
+            permissions::can_touch_totp(&user.role, Permission::TotpRead, user.id, row.user_id)
+        })
+        .map(|row| TotpBody {
+            id: row.id,
+            issuer: row.issuer,
+            account_name: row.account_name,
+        })
+        .collect();
+    Ok(Json(json!({ "entries": entries })))
+}
+
+async fn create_totp(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<CreateTotp>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, AppError> {
+    require(&user.role, Permission::TotpWrite)?;
+    let Json(body) = reject_json(body)?;
+    let parsed = parse_create(body)?;
+    if !permissions::can_touch_totp(&user.role, Permission::TotpWrite, user.id, user.id) {
+        return Err(AppError::Forbidden("Not allowed."));
+    }
+    let (ciphertext, nonce) = crypto::encrypt(&state.totp_key, &parsed.secret)?;
+    let id = db::insert_totp(
+        &state.pool,
+        user.id,
+        &parsed.issuer,
+        &parsed.account_name,
+        &ciphertext,
+        &nonce,
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(TotpBody {
+            id,
+            issuer: parsed.issuer,
+            account_name: parsed.account_name,
+        }),
+    )
+        .into_response())
+}
+
+async fn show_code(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::TotpRead)?;
+    let row = db::totp_secret(&state.pool, id, user.id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !permissions::can_touch_totp(&user.role, Permission::TotpRead, user.id, row.user_id) {
+        return Err(AppError::NotFound);
+    }
+    let secret = crypto::decrypt(&state.totp_key, &row.secret_ciphertext, &row.secret_nonce)?;
+    let now = unix_now()?;
+    Ok(Json(json!({
+        "code": totp::totp_code(&secret, now),
+        "seconds_remaining": totp::seconds_remaining(now),
+    })))
+}
+
+async fn delete_totp(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::TotpDelete)?;
+    let existing = db::totp_secret(&state.pool, id, user.id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !permissions::can_touch_totp(&user.role, Permission::TotpDelete, user.id, existing.user_id)
+    {
+        return Err(AppError::NotFound);
+    }
+    if !db::delete_totp(&state.pool, id, user.id).await? {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_users(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::UsersRead)?;
+    let users = db::list_users(&state.pool).await?;
+    let body: Vec<AdminUserBody> = users
+        .into_iter()
+        .map(|row| AdminUserBody {
+            id: row.id,
+            email: row.email,
+            role: row.role,
+            disabled: row.disabled_at.is_some(),
+            created_at: row.created_at,
+        })
+        .collect();
+    Ok(Json(json!({ "users": body })))
+}
+
+async fn disable_user(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::UsersDisable)?;
+    if user.id == id {
+        return Err(AppError::Forbidden(
+            "You cannot disable your own account.",
+        ));
+    }
+    if !db::set_disabled(&state.pool, id, true).await? {
+        return Err(AppError::NotFound);
+    }
+    db::delete_user_sessions(&state.pool, id).await?;
+    Ok(Json(json!({ "id": id, "disabled": true })))
+}
+
+async fn enable_user(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::UsersDisable)?;
+    if !db::set_disabled(&state.pool, id, false).await? {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(json!({ "id": id, "disabled": false })))
+}
+
+async fn export_db(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Response, AppError> {
+    require(&user.role, Permission::DbExport)?;
+    let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
+    let snapshot = consistent_snapshot(&state).await?;
+    let filename = format!("authenticator-{stamp}.sqlite");
+    let disposition = format!("attachment; filename=\"{filename}\"");
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .body(Body::from(snapshot))
+        .map_err(|_| AppError::Internal)
+}
+
+/// `VACUUM INTO` uses SQLite's backup API, so the file is a snapshot of committed data.
+async fn consistent_snapshot(state: &AppState) -> Result<Vec<u8>, AppError> {
+    let mut nonce = [0u8; 8];
+    let mut rng = rand::rngs::OsRng;
+    rng.fill_bytes(&mut nonce);
+    let name = format!(
+        "authenticator-export-{}-{}.sqlite",
+        std::process::id(),
+        nonce
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let path: PathBuf = std::env::temp_dir().join(name);
+    let literal = path.to_string_lossy().replace('\\', "/").replace('\'', "''");
+    let sql = format!("VACUUM INTO '{literal}'");
+    let mut connection = state.pool.acquire().await.map_err(crate::error::from_db)?;
+    let vacuum = sqlx::query(&sql)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::error::from_db);
+    drop(connection);
+    let outcome = match vacuum {
+        Ok(_) => tokio::fs::read(&path).await.map_err(|error| {
+            tracing::error!(error = %error, "failed to read the snapshot");
+            AppError::Internal
+        }),
+        Err(error) => Err(error),
+    };
+    let _ = std::fs::remove_file(&path);
+    let bytes = outcome?;
+    if !bytes.starts_with(b"SQLite format 3\0") {
+        tracing::error!("export is not a sqlite file");
+        return Err(AppError::Internal);
+    }
+    Ok(bytes)
+}
+
+fn parse_create(body: CreateTotp) -> Result<ParsedTotp, AppError> {
+    let uri = body.uri.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let secret = body
+        .secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let labeled = body.issuer.is_some() || body.account_name.is_some();
+    if uri.is_some() && (secret.is_some() || labeled) {
+        return Err(AppError::BadRequest(
+            "Send either a secret or a uri, not both.",
+        ));
+    }
+    if let Some(uri) = uri {
+        if uri.len() > 1024 {
+            return Err(AppError::BadRequest("Invalid otpauth URI."));
+        }
+        return otpauth::parse_otpauth(uri).map_err(AppError::BadRequest);
+    }
+    let Some(secret) = secret else {
+        return Err(AppError::BadRequest("A secret or uri is required."));
+    };
+    let issuer = body.issuer.unwrap_or_default();
+    let account_name = body.account_name.unwrap_or_default();
+    let issuer = issuer.trim();
+    let account_name = account_name.trim();
+    otpauth::validate_label(issuer).map_err(AppError::BadRequest)?;
+    otpauth::validate_label(account_name).map_err(AppError::BadRequest)?;
+    if secret.len() > 256 {
+        return Err(AppError::BadRequest("Invalid secret."));
+    }
+    let decoded = otpauth::decode_secret(secret).map_err(AppError::BadRequest)?;
+    Ok(ParsedTotp {
+        issuer: issuer.to_string(),
+        account_name: account_name.to_string(),
+        secret: decoded,
+    })
+}
+
+fn require(role: &str, permission: Permission) -> Result<(), AppError> {
+    if permissions::allows(role, permission) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden("Not allowed."))
+    }
+}
+
+fn checked_email(email: &str) -> Result<String, AppError> {
+    let email = password::normalize_email(email);
+    password::validate_email(&email).map_err(|_| AppError::BadRequest("Invalid email."))?;
+    Ok(email)
+}
+
+fn checked_password(password: &str) -> Result<(), AppError> {
+    password::validate_password(password)
+        .map_err(|_| AppError::BadRequest("Password must be 8 to 128 characters."))
+}
+
+fn reject_json<T>(
+    body: Result<Json<T>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<T>, AppError> {
+    body.map_err(|_| AppError::BadRequest("Invalid JSON body."))
+}
+
+async fn open_session(state: &AppState, user_id: i64) -> Result<String, AppError> {
+    let token = session::new_token();
+    db::insert_session(
+        &state.pool,
+        user_id,
+        &session::token_hash(&token),
+        &db::session_expiry(),
+    )
+    .await?;
+    Ok(token)
+}
+
+fn json_with_cookie(
+    status: StatusCode,
+    body: impl Serialize,
+    cookie: &str,
+) -> Result<Response, AppError> {
+    let mut response = (status, Json(body)).into_response();
+    let value = HeaderValue::from_str(cookie).map_err(|_| {
+        tracing::error!("cookie header was rejected");
+        AppError::Internal
+    })?;
+    response.headers_mut().insert(header::SET_COOKIE, value);
+    Ok(response)
+}
+
+fn unix_now() -> Result<u64, AppError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| AppError::Internal)
+}

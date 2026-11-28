@@ -1,0 +1,25 @@
+services:
+  api:
+    build:
+      context: ./api
+    environment:
+      SQLITE_PATH: /data/app.sqlite
+      TOTP_ENC_KEY: ${TOTP_ENC_KEY}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:5173}
+    ports:
+      - "8080:8080"
+    volumes:
+      - sqlite-data:/data
+
+  web:
+    build:
+      context: ./web
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+
+volumes:
+  sqlite-data:

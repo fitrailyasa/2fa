@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+
+/api/target
+/web/node_modules
+/web/dist
+/data
+
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
