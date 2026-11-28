@@ -77,7 +77,7 @@ header {
   margin-bottom: 1.5rem;
 }
 
-#app.signed-in {
+#app.signed-in.nav-open {
   display: grid;
   grid-template-columns: 13.5rem minmax(0, 1fr);
   grid-template-areas:
@@ -88,27 +88,38 @@ header {
   align-items: start;
 }
 
-#app.signed-in > header {
+#app.signed-in.nav-open > header {
   grid-area: head;
   margin-bottom: 0;
 }
 
 #app.signed-in > main {
-  grid-area: main;
   min-width: 0;
 }
 
+#app.signed-in.nav-open > main {
+  grid-area: main;
+}
+
 .sidebar {
-  grid-area: side;
-  position: sticky;
-  top: 1.25rem;
+  display: none;
   padding: 0.4rem;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
 }
 
-button.menu-toggle,
+#app.signed-in.nav-open .sidebar {
+  display: block;
+  grid-area: side;
+  position: sticky;
+  top: 1.25rem;
+}
+
+.signed-in button.menu-toggle {
+  display: inline-flex;
+}
+
 .backdrop {
   display: none;
 }
@@ -760,7 +771,8 @@ form.entry-form {
     margin-bottom: 1rem;
   }
 
-  #app.signed-in {
+  #app.signed-in,
+  #app.signed-in.nav-open {
     display: block;
     width: 100%;
   }
@@ -770,11 +782,9 @@ form.entry-form {
     margin-bottom: 1rem;
   }
 
-  .signed-in button.menu-toggle {
-    display: inline-flex;
-  }
-
-  .sidebar {
+  .sidebar,
+  #app.signed-in.nav-open .sidebar {
+    display: block;
     position: fixed;
     z-index: 30;
     top: 0;

@@ -295,11 +295,9 @@ function shell(view: View): HTMLElement {
     const menu = iconButton("Menu", "ghost icon menu-toggle", ["M4 7h16", "M4 12h16", "M4 17h16"]);
     menu.setAttribute("aria-expanded", "false");
     menu.setAttribute("aria-controls", "sidebar");
-    const mobileNav = window.matchMedia("(max-width: 640px)");
     const syncDrawer = (open: boolean): void => {
-      const hide = mobileNav.matches && !open;
-      sidebar.toggleAttribute("inert", hide);
-      sidebar.setAttribute("aria-hidden", hide ? "true" : "false");
+      sidebar.toggleAttribute("inert", !open);
+      sidebar.setAttribute("aria-hidden", open ? "false" : "true");
     };
     const setOpen = (open: boolean): void => {
       const wasOpen = root.classList.contains("nav-open");
@@ -313,7 +311,6 @@ function shell(view: View): HTMLElement {
       }
     };
     syncDrawer(false);
-    mobileNav.addEventListener("change", () => syncDrawer(root.classList.contains("nav-open")));
     menu.addEventListener("click", () => setOpen(!root.classList.contains("nav-open")));
     backdrop.addEventListener("click", () => setOpen(false));
     closeNav = () => setOpen(false);
