@@ -267,6 +267,28 @@ pub async fn insert_totp(
     Ok(result.last_insert_rowid())
 }
 
+pub async fn rename_account(
+    pool: &SqlitePool,
+    id: i64,
+    user_id: i64,
+    account_name: &str,
+) -> Result<bool, AppError> {
+    let result = sqlx::query("UPDATE totp_entries SET account_name = ? WHERE id = ? AND user_id = ?")
+        .bind(account_name)
+        .bind(id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map_err(|error| {
+            if error::is_unique(&error) {
+                AppError::Conflict("That label already exists.")
+            } else {
+                error::from_db(error)
+            }
+        })?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub struct TotpSetupRow {
     pub user_id: i64,
     pub issuer: String,

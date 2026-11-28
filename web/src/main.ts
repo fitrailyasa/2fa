@@ -359,6 +359,76 @@ function renderEntries(): void {
   load();
 }
 
+function accountLabel(entry: TotpEntry, error: HTMLParagraphElement): HTMLHeadingElement {
+  const label = el("h2", { className: "label" });
+  const issuer = el("span", { className: "issuer", text: `${entry.issuer}:` });
+  const accountBtn = el("button", { className: "account", type: "button", text: entry.account_name });
+  accountBtn.title = "Edit name";
+  label.append(issuer, accountBtn);
+
+  let editor: HTMLInputElement | null = null;
+  let saving = false;
+
+  accountBtn.addEventListener("click", () => {
+    if (saving || editor) {
+      return;
+    }
+    const input = el("input", { type: "text", className: "account" });
+    input.value = entry.account_name;
+    input.maxLength = 64;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("aria-label", "Account name");
+    editor = input;
+    accountBtn.replaceWith(input);
+    input.focus();
+    input.select();
+
+    const finish = (save: boolean): void => {
+      if (editor !== input) {
+        return;
+      }
+      editor = null;
+      const next = input.value.trim();
+      input.replaceWith(accountBtn);
+      if (!save || next === entry.account_name) {
+        return;
+      }
+      if (next.length === 0) {
+        showError(error, new ApiError(0, "Account name is required and must be at most 64 characters."));
+        return;
+      }
+      saving = true;
+      accountBtn.disabled = true;
+      void api<TotpEntry>(`/api/totp/${entry.id}`, "PATCH", { account_name: next })
+        .then((saved) => {
+          entry.account_name = saved.account_name;
+          accountBtn.textContent = saved.account_name;
+          issuer.textContent = `${saved.issuer}:`;
+          error.hidden = true;
+        })
+        .catch((reason: unknown) => report(error, reason))
+        .finally(() => {
+          saving = false;
+          accountBtn.disabled = false;
+        });
+    };
+
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", () => finish(true));
+  });
+
+  return label;
+}
+
 function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
   root: HTMLElement;
   code: HTMLElement;
@@ -373,9 +443,7 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
   const bar = el("span");
   const meter = el("div", { className: "meter" });
   meter.append(bar);
-  const account = el("p", { className: "muted", text: entry.account_name });
-  const title = el("div");
-  title.append(el("h2", { text: entry.issuer }), account);
+  const label = accountLabel(entry, error);
   const menu = kebab([
     {
       label: "Copy",
@@ -407,7 +475,7 @@ function entryCard(entry: TotpEntry, error: HTMLParagraphElement): {
     },
   ]);
   const top = el("div", { className: "card-top" });
-  top.append(title, menu);
+  top.append(label, menu);
   root.append(top, code, meter);
   return { root, code, bar };
 }
@@ -457,7 +525,7 @@ function openQrPreview(issuer: string, account: string, imageUrl: string): void 
   dialog.addEventListener("click", (event) => event.stopPropagation());
   const actions = el("div", { className: "dialog-actions" });
   actions.append(download, close);
-  dialog.append(el("h2", { text: issuer }), el("p", { className: "muted", text: account }), image, actions);
+  dialog.append(el("h2", { text: `${issuer}: ${account}` }), image, actions);
   overlay.append(dialog);
   document.body.append(overlay);
   document.addEventListener("keydown", onKey);

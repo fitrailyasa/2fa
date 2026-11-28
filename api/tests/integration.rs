@@ -373,6 +373,85 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    let (status, _, renamed) = call(
+        &app,
+        "PATCH",
+        &format!("/api/totp/{entry_id}"),
+        Some(&owner),
+        Some(&json!({ "account_name": "  ada@example.com  ", "issuer": "Meta" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let renamed_json = json_body(&renamed);
+    assert_eq!(renamed_json["issuer"], "GitHub");
+    assert_eq!(renamed_json["account_name"], "ada@example.com");
+    let (status, _, qr_body) = call(
+        &app,
+        "GET",
+        &format!("/api/totp/{entry_id}/qr"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let renamed_qr = json_body(&qr_body);
+    let renamed_uri = renamed_qr["uri"].as_str().unwrap();
+    assert!(renamed_uri.contains("GitHub%3Aada%40example.com"));
+    assert!(renamed_uri.contains("issuer=GitHub"));
+    let (status, _, _) = call(
+        &app,
+        "PATCH",
+        &format!("/api/totp/{entry_id}"),
+        Some(&other),
+        Some(&json!({ "account_name": "other" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(
+        &app,
+        "PATCH",
+        &format!("/api/totp/{entry_id}"),
+        Some(&admin),
+        Some(&json!({ "account_name": "other" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(
+        &app,
+        "PATCH",
+        &format!("/api/totp/{entry_id}"),
+        Some(&owner),
+        Some(&json!({ "account_name": "   " }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, second) = call(
+        &app,
+        "POST",
+        "/api/totp",
+        Some(&owner),
+        Some(
+            &json!({
+                "issuer": "GitHub",
+                "account_name": "bob",
+                "secret": SECRET_B32
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let second_id = json_body(&second)["id"].as_i64().unwrap();
+    let (status, _, _) = call(
+        &app,
+        "PATCH",
+        &format!("/api/totp/{second_id}"),
+        Some(&owner),
+        Some(&json!({ "account_name": "ada@example.com" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
     let (status, _, list) = call(&app, "GET", "/api/totp", Some(&admin), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(json_body(&list)["entries"].as_array().unwrap().is_empty());

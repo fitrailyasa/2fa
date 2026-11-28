@@ -96,7 +96,7 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         .route("/api/totp", get(list_totp).post(create_totp))
         .route("/api/totp/{id}/code", get(show_code))
         .route("/api/totp/{id}/qr", get(show_qr))
-        .route("/api/totp/{id}", delete(delete_totp))
+        .route("/api/totp/{id}", delete(delete_totp).patch(rename_totp))
         .route("/api/admin/users", get(list_users))
         .route("/api/admin/users/{id}/disable", post(disable_user))
         .route("/api/admin/users/{id}/enable", post(enable_user))
@@ -135,6 +135,11 @@ struct Credentials {
 struct PasswordChange {
     old_password: String,
     new_password: String,
+}
+
+#[derive(Deserialize)]
+struct RenameTotp {
+    account_name: String,
 }
 
 #[derive(Deserialize)]
@@ -356,6 +361,36 @@ async fn show_qr(
     let secret = crypto::decrypt(&state.totp_key, &row.secret_ciphertext, &row.secret_nonce)?;
     let uri = otpauth::provisioning_uri(&row.issuer, &row.account_name, &secret);
     Ok(Json(json!({ "uri": uri })))
+}
+
+async fn rename_totp(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    body: Result<Json<RenameTotp>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<TotpBody>, AppError> {
+    require(&user.role, Permission::TotpWrite)?;
+    let Json(body) = reject_json(body)?;
+    let account_name = body.account_name.trim();
+    otpauth::validate_label(account_name).map_err(|_| {
+        AppError::BadRequest("Account name is required and must be at most 64 characters.")
+    })?;
+    let existing = db::totp_setup(&state.pool, id, user.id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !permissions::can_touch_totp(&user.role, Permission::TotpWrite, user.id, existing.user_id) {
+        return Err(AppError::NotFound);
+    }
+    if existing.account_name != account_name
+        && !db::rename_account(&state.pool, id, user.id, account_name).await?
+    {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(TotpBody {
+        id,
+        issuer: existing.issuer,
+        account_name: account_name.to_string(),
+    }))
 }
 
 async fn delete_totp(
