@@ -11,7 +11,7 @@ pub fn provisioning_uri(issuer: &str, account_name: &str, secret: &[u8]) -> Stri
     let label = percent_encode(&format!("{issuer}:{account_name}"));
     let issuer_query = percent_encode(issuer);
     format!(
-        "otpauth://totp/{label}?secret={encoded}&issuer={issuer_query}&algorithm=SHA1&digits=6&period=60"
+        "otpauth://totp/{label}?secret={encoded}&issuer={issuer_query}&algorithm=SHA1&digits=6&period=30"
     )
 }
 
@@ -73,7 +73,7 @@ pub fn parse_otpauth(uri: &str) -> Result<ParsedTotp, &'static str> {
         }
     }
     if let Some(period) = param(&params, "period") {
-        if period != "60" {
+        if period != "30" {
             return Err("URI is outside the supported TOTP profile.");
         }
     }
@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn accepts_a_fixed_profile_uri() {
         let parsed = parse_otpauth(&format!(
-            "otpauth://totp/GitHub:ada?secret={SECRET}&issuer=GitHub&algorithm=SHA1&digits=6&period=60"
+            "otpauth://totp/GitHub:ada?secret={SECRET}&issuer=GitHub&algorithm=SHA1&digits=6&period=30"
         ))
         .unwrap();
         assert_eq!(parsed.issuer, "GitHub");
@@ -193,11 +193,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_profiles_outside_sha1_six_digits_sixty_seconds() {
+    fn rejects_profiles_outside_sha1_six_digits_thirty_seconds() {
         let secret = format!("otpauth://totp/GitHub:ada?secret={SECRET}&issuer=GitHub");
         assert!(parse_otpauth(&format!("{secret}&algorithm=SHA256")).is_err());
         assert!(parse_otpauth(&format!("{secret}&digits=8")).is_err());
-        assert!(parse_otpauth(&format!("{secret}&period=30")).is_err());
+        assert!(parse_otpauth(&format!("{secret}&period=60")).is_err());
         assert!(parse_otpauth(&format!(
             "otpauth://hotp/GitHub:ada?secret={SECRET}&issuer=GitHub"
         ))

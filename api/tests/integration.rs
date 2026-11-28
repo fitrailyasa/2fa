@@ -311,14 +311,14 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     let code = code_json["code"].as_str().unwrap();
     let remaining = code_json["seconds_remaining"].as_u64().unwrap();
     assert!(code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()));
-    assert!((1..=60).contains(&remaining));
+    assert!((1..=30).contains(&remaining));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let expected = totp_code(b"12345678901234567890", now);
-    let previous = totp_code(b"12345678901234567890", now.saturating_sub(60));
-    let next = totp_code(b"12345678901234567890", now + 60);
+    let previous = totp_code(b"12345678901234567890", now.saturating_sub(30));
+    let next = totp_code(b"12345678901234567890", now + 30);
     assert!(code == expected || code == previous || code == next);
 
     let (status, _, qr_body) = call(
@@ -334,7 +334,7 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     let qr_uri = qr_json["uri"].as_str().unwrap();
     assert!(qr_uri.starts_with("otpauth://totp/"));
     assert!(qr_uri.contains(SECRET_B32));
-    assert!(qr_uri.contains("period=60"));
+    assert!(qr_uri.contains("period=30"));
     let (status, _, _) = call(
         &app,
         "GET",

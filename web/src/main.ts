@@ -661,7 +661,7 @@ async function refresh(
   countdown: HTMLParagraphElement,
   error: HTMLParagraphElement,
 ): Promise<void> {
-  let remaining = 60;
+  let remaining = 30;
   await Promise.all(
     cards.map(async (card, index) => {
       const entryId = card.root.dataset.id;
@@ -705,10 +705,10 @@ function paintCountdown(
   countdown: HTMLParagraphElement,
   remaining: number,
 ): void {
-  const safe = Math.max(0, Math.min(60, remaining));
+  const safe = Math.max(0, Math.min(30, remaining));
   countdown.dataset.remaining = String(safe);
   countdown.textContent = `${safe}s left`;
-  const width = `${(safe / 60) * 100}%`;
+  const width = `${(safe / 30) * 100}%`;
   for (const card of cards) {
     card.bar.style.width = width;
   }

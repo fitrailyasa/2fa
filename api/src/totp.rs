@@ -3,7 +3,7 @@ use sha1::Sha1;
 
 type HmacSha1 = Hmac<Sha1>;
 
-const PERIOD: u64 = 60;
+const PERIOD: u64 = 30;
 
 pub fn totp_code(secret: &[u8], unix_time: u64) -> String {
     hotp(secret, unix_time / PERIOD)
@@ -43,14 +43,14 @@ mod tests {
             (666_666_666, "353130"),
         ];
         for (counter, expected) in cases {
-            assert_eq!(totp_code(secret, counter * 60), expected, "counter {counter}");
+            assert_eq!(totp_code(secret, counter * 30), expected, "counter {counter}");
         }
     }
 
     #[test]
-    fn remaining_seconds_follow_the_60_second_window() {
-        assert_eq!(seconds_remaining(60), 60);
-        assert_eq!(seconds_remaining(119), 1);
-        assert_eq!(seconds_remaining(120), 60);
+    fn remaining_seconds_follow_the_30_second_window() {
+        assert_eq!(seconds_remaining(30), 30);
+        assert_eq!(seconds_remaining(59), 1);
+        assert_eq!(seconds_remaining(60), 30);
     }
 }
