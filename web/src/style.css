@@ -94,6 +94,15 @@ textarea {
   resize: vertical;
 }
 
+video.preview {
+  width: 100%;
+  max-height: 16rem;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #1f1a14;
+  margin-bottom: 0.75rem;
+}
+
 button {
   border: 0;
   border-radius: 8px;
