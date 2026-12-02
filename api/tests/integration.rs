@@ -157,6 +157,28 @@ async fn register_login_logout_and_password_change() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, fresh, _) = login(&app, USER_EMAIL, "new-pass-1").await;
     assert_eq!(status, StatusCode::OK);
+    let (status, headers, _) = call(
+        &app,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(
+            &json!({
+                "email": USER_EMAIL,
+                "password": "new-pass-1",
+                "remember": true
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=2592000"));
 
     let (status, headers, _) = call(&app, "POST", "/api/auth/logout", Some(&fresh), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -320,6 +342,21 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     let previous = totp_code(b"12345678901234567890", now.saturating_sub(30));
     let next = totp_code(b"12345678901234567890", now + 30);
     assert!(code == expected || code == previous || code == next);
+    let (status, _, codes_body) = call(&app, "GET", "/api/totp/codes", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let codes = json_body(&codes_body);
+    assert!(codes["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["id"] == entry_id && entry["code"] == code));
+    assert!(!codes.to_string().contains(SECRET_B32));
+    let (status, _, other_codes) = call(&app, "GET", "/api/totp/codes", Some(&other), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json_body(&other_codes)["entries"].as_array().unwrap().is_empty());
+    let (status, _, admin_codes) = call(&app, "GET", "/api/totp/codes", Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json_body(&admin_codes)["entries"].as_array().unwrap().is_empty());
 
     let (status, _, qr_body) = call(
         &app,

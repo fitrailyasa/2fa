@@ -1,5 +1,5 @@
 import { ApiError, api, downloadExport } from "./api";
-import type { AdminUser, CategoryQr, SessionUser, TotpCode, TotpEntry } from "./api";
+import type { AdminUser, CategoryQr, SessionUser, TotpEntry } from "./api";
 import type { ScanEntry } from "./scan";
 import QRCode from "qrcode";
 import { migrationUris } from "./qrtext";
@@ -34,6 +34,7 @@ applyTheme(localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark");
 
 let currentUser: SessionUser | null = null;
 let timer = 0;
+let entriesEpoch = 0;
 let closeMenu: (() => void) | null = null;
 
 function closeOpenMenu(): void {
@@ -140,6 +141,43 @@ function field(labelText: string, input: HTMLInputElement | HTMLTextAreaElement 
   const label = el("label");
   label.append(document.createTextNode(labelText), input);
   return label;
+}
+
+const EYE = ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z", "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"];
+const EYE_OFF = [
+  "M3 3l18 18",
+  "M10.6 10.6a2 2 0 0 0 2.8 2.8",
+  "M9.9 5.1A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3.2 4.2",
+  "M6.1 6.1C3.8 7.8 2 12 2 12a18 18 0 0 0 6.1 6.1",
+];
+
+function passwordField(labelText: string, input: HTMLInputElement): HTMLLabelElement {
+  const toggle = el("button", { type: "button", className: "reveal" });
+  const paint = (): void => {
+    const shown = input.type === "text";
+    toggle.replaceChildren(svgIcon(shown ? EYE_OFF : EYE));
+    const label = shown ? "Hide password" : "Show password";
+    toggle.title = label;
+    toggle.setAttribute("aria-label", label);
+  };
+  toggle.addEventListener("click", () => {
+    input.type = input.type === "password" ? "text" : "password";
+    paint();
+  });
+  paint();
+  const wrap = el("div", { className: "secret" });
+  wrap.append(input, toggle);
+  const label = el("label");
+  label.append(document.createTextNode(labelText), wrap);
+  return label;
+}
+
+function rememberMe(): { label: HTMLLabelElement; checked: () => boolean } {
+  const box = el("input", { type: "checkbox" });
+  box.className = "remember";
+  const label = el("label", { className: "check" });
+  label.append(box, document.createTextNode("Remember me"));
+  return { label, checked: () => box.checked };
 }
 
 let categoryNames: string[] = ["General"];
@@ -266,6 +304,7 @@ function report(node: HTMLParagraphElement, error: unknown): void {
 }
 
 function shell(view: View): HTMLElement {
+  entriesEpoch += 1;
   clearTimer();
   stopQrScan();
   closeOpenMenu();
@@ -389,14 +428,16 @@ function renderLogin(): void {
   password.required = true;
   password.minLength = 8;
   const submit = el("button", { text: "Sign in", type: "submit" });
+  const remember = rememberMe();
   const form = el("form");
-  form.append(field("Email", email), field("Password", password), submit);
+  form.append(field("Email", email), passwordField("Password", password), remember.label, submit);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     submit.disabled = true;
     void api<SessionUser>("/api/auth/login", "POST", {
       email: email.value,
       password: password.value,
+      remember: remember.checked(),
     })
       .then((user) => {
         currentUser = user;
@@ -417,15 +458,17 @@ function renderLogin(): void {
   regPassword.required = true;
   regPassword.minLength = 8;
   const regSubmit = el("button", { text: "Sign up", type: "submit" });
+  const regRemember = rememberMe();
   const register = el("form");
   register.hidden = true;
-  register.append(field("Email", regEmail), field("Password", regPassword), regSubmit);
+  register.append(field("Email", regEmail), passwordField("Password", regPassword), regRemember.label, regSubmit);
   register.addEventListener("submit", (event) => {
     event.preventDefault();
     regSubmit.disabled = true;
     void api<SessionUser>("/api/auth/register", "POST", {
       email: regEmail.value,
       password: regPassword.value,
+      remember: regRemember.checked(),
     })
       .then((user) => {
         currentUser = user;
@@ -517,9 +560,13 @@ function renderEntries(): void {
   search.addEventListener("input", () => applyFilter(false));
 
   function load(): void {
+    const epoch = ++entriesEpoch;
     clearTimer();
-    void api<{ entries: TotpEntry[] }>("/api/totp")
+    void readEntries<{ entries: TotpEntry[] }>("/api/totp", epoch)
       .then(async (body) => {
+        if (!body || epoch !== entriesEpoch) {
+          return;
+        }
         rememberCategories(body.entries);
         list.replaceChildren();
         emptySearch.hidden = true;
@@ -591,9 +638,23 @@ function renderEntries(): void {
           list.append(section);
         }
         applyFilter(true);
-        await refresh(cards, countdown, error);
+        try {
+          await refresh(cards, countdown, error, epoch);
+        } catch (reason) {
+          if (epoch !== entriesEpoch) {
+            return;
+          }
+          report(error, reason);
+          if (!(reason instanceof ApiError && reason.status === 401)) {
+            startCountdown(cards, countdown, 5, error, epoch);
+          }
+        }
       })
-      .catch((reason: unknown) => report(error, reason));
+      .catch((reason: unknown) => {
+        if (epoch === entriesEpoch) {
+          report(error, reason);
+        }
+      });
   }
 
   load();
@@ -1182,28 +1243,56 @@ function dotsIcon(): SVGSVGElement {
   return svg;
 }
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function readEntries<T>(path: string, epoch: number): Promise<T | null> {
+  let last: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (epoch !== entriesEpoch) {
+      return null;
+    }
+    try {
+      return await api<T>(path);
+    } catch (reason) {
+      last = reason;
+      const retry = reason instanceof ApiError && reason.status === 0 && attempt < 2;
+      if (!retry) {
+        throw reason;
+      }
+      await wait(350 * (attempt + 1));
+    }
+  }
+  throw last;
+}
+
 async function refresh(
   cards: Array<{ code: HTMLElement; root: HTMLElement; bar: HTMLElement }>,
   countdown: HTMLParagraphElement,
   error: HTMLParagraphElement,
+  epoch: number,
 ): Promise<void> {
+  const body = await readEntries<{
+    entries: Array<{ id: number; code: string; seconds_remaining: number }>;
+  }>("/api/totp/codes", epoch);
+  if (!body || epoch !== entriesEpoch) {
+    return;
+  }
+  const byId = new Map(body.entries.map((item) => [String(item.id), item]));
   let remaining = 30;
-  await Promise.all(
-    cards.map(async (card, index) => {
-      const entryId = card.root.dataset.id;
-      if (!entryId) {
-        return;
-      }
-      const body = await api<TotpCode>(`/api/totp/${entryId}/code`);
-      const code = body.code;
-      card.code.dataset.code = code;
-      card.code.textContent = `${code.slice(0, 3)} ${code.slice(3)}`;
-      if (index === 0) {
-        remaining = body.seconds_remaining;
-      }
-    }),
-  );
-  startCountdown(cards, countdown, remaining, error);
+  for (const card of cards) {
+    const item = byId.get(card.root.dataset.id ?? "");
+    if (!item) {
+      continue;
+    }
+    const code = item.code;
+    card.code.dataset.code = code;
+    card.code.textContent = `${code.slice(0, 3)} ${code.slice(3)}`;
+    remaining = item.seconds_remaining;
+  }
+  error.hidden = true;
+  startCountdown(cards, countdown, remaining, error, epoch);
 }
 
 function startCountdown(
@@ -1211,15 +1300,29 @@ function startCountdown(
   countdown: HTMLParagraphElement,
   seconds: number,
   error: HTMLParagraphElement,
+  epoch: number,
 ): void {
   clearTimer();
   paintCountdown(cards, countdown, seconds);
   timer = window.setInterval(() => {
+    if (epoch !== entriesEpoch) {
+      clearTimer();
+      return;
+    }
     const next = Number(countdown.dataset.remaining ?? "0") - 1;
     if (next <= 0) {
       clearTimer();
       countdown.textContent = "Refreshing codes…";
-      void refresh(cards, countdown, error).catch((reason: unknown) => report(error, reason));
+      void refresh(cards, countdown, error, epoch).catch((reason: unknown) => {
+        if (epoch !== entriesEpoch) {
+          return;
+        }
+        report(error, reason);
+        if (reason instanceof ApiError && reason.status === 401) {
+          return;
+        }
+        startCountdown(cards, countdown, 5, error, epoch);
+      });
       return;
     }
     paintCountdown(cards, countdown, next);
@@ -1481,7 +1584,7 @@ function renderPassword(): void {
   newPassword.minLength = 8;
   const submit = el("button", { text: "Save", type: "submit" });
   const form = el("form");
-  form.append(field("Current password", oldPassword), field("New password", newPassword), submit);
+  form.append(passwordField("Current password", oldPassword), passwordField("New password", newPassword), submit);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     submit.disabled = true;

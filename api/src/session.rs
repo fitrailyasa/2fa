@@ -18,8 +18,8 @@ pub fn token_hash(token: &str) -> String {
     encoded
 }
 
-pub fn set_cookie(token: &str, secure: bool) -> String {
-    cookie(&format!("session={token}"), "Max-Age=43200", secure)
+pub fn set_cookie(token: &str, secure: bool, max_age: u64) -> String {
+    cookie(&format!("session={token}"), &format!("Max-Age={max_age}"), secure)
 }
 
 pub fn clear_cookie(secure: bool) -> String {

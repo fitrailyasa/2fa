@@ -95,6 +95,7 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         .route("/api/auth/password", post(change_password))
         .route("/api/totp", get(list_totp).post(create_totp))
         .route("/api/totp/qrs", get(list_category_qrs))
+        .route("/api/totp/codes", get(list_codes))
         .route("/api/totp/order", post(reorder_totp))
         .route("/api/totp/{id}/code", get(show_code))
         .route("/api/totp/{id}/qr", get(show_qr))
@@ -131,6 +132,7 @@ async fn unknown() -> AppError {
 struct Credentials {
     email: String,
     password: String,
+    remember: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -198,7 +200,7 @@ async fn register(
     checked_password(&body.password)?;
     let hash = password::hash_password(&body.password)?;
     let user_id = db::insert_user(&state.pool, &email, &hash).await?;
-    let token = open_session(&state, user_id).await?;
+    let token = open_session(&state, user_id, body.remember.unwrap_or(false)).await?;
     json_with_cookie(
         StatusCode::CREATED,
         UserBody {
@@ -206,7 +208,7 @@ async fn register(
             email,
             role: "user".to_string(),
         },
-        &session::set_cookie(&token, state.cookie_secure),
+        &session::set_cookie(&token, state.cookie_secure, session_seconds(body.remember.unwrap_or(false))),
     )
 }
 
@@ -239,7 +241,8 @@ async fn login(
     }
 
     state.limiter.reset(&email);
-    let token = open_session(&state, account.id).await?;
+    let remember = body.remember.unwrap_or(false);
+    let token = open_session(&state, account.id, remember).await?;
     json_with_cookie(
         StatusCode::OK,
         UserBody {
@@ -247,7 +250,7 @@ async fn login(
             email: account.email,
             role: account.role,
         },
-        &session::set_cookie(&token, state.cookie_secure),
+        &session::set_cookie(&token, state.cookie_secure, session_seconds(remember)),
     )
 }
 
@@ -344,6 +347,28 @@ async fn create_totp(
         }),
     )
         .into_response())
+}
+
+async fn list_codes(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::TotpRead)?;
+    let rows = db::list_totp_codes(&state.pool, user.id).await?;
+    let now = unix_now()?;
+    let mut entries = Vec::new();
+    for row in rows {
+        if !permissions::can_touch_totp(&user.role, Permission::TotpRead, user.id, row.user_id) {
+            continue;
+        }
+        let secret = crypto::decrypt(&state.totp_key, &row.secret_ciphertext, &row.secret_nonce)?;
+        entries.push(json!({
+            "id": row.id,
+            "code": totp::totp_code(&secret, now),
+            "seconds_remaining": totp::seconds_remaining(now),
+        }));
+    }
+    Ok(Json(json!({ "entries": entries })))
 }
 
 async fn show_code(
@@ -666,13 +691,22 @@ fn reject_json<T>(
     body.map_err(|_| AppError::BadRequest("Invalid JSON body."))
 }
 
-async fn open_session(state: &AppState, user_id: i64) -> Result<String, AppError> {
+fn session_seconds(remember: bool) -> u64 {
+    if remember {
+        30 * 24 * 60 * 60
+    } else {
+        12 * 60 * 60
+    }
+}
+
+async fn open_session(state: &AppState, user_id: i64, remember: bool) -> Result<String, AppError> {
     let token = session::new_token();
+    let seconds = session_seconds(remember);
     db::insert_session(
         &state.pool,
         user_id,
         &session::token_hash(&token),
-        &db::session_expiry(),
+        &db::session_expiry(seconds as i64),
     )
     .await?;
     Ok(token)

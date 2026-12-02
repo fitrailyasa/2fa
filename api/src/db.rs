@@ -49,8 +49,8 @@ pub fn now_utc() -> String {
     chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-pub fn session_expiry() -> String {
-    (chrono::Utc::now() + chrono::TimeDelta::hours(12))
+pub fn session_expiry(seconds: i64) -> String {
+    (chrono::Utc::now() + chrono::TimeDelta::seconds(seconds))
         .format("%Y-%m-%d %H:%M:%S")
         .to_string()
 }
@@ -352,6 +352,26 @@ pub async fn totp_setup(
     Ok(row.map(Into::into))
 }
 
+pub struct TotpCodeRow {
+    pub id: i64,
+    pub user_id: i64,
+    pub secret_ciphertext: Vec<u8>,
+    pub secret_nonce: Vec<u8>,
+}
+
+pub async fn list_totp_codes(pool: &SqlitePool, user_id: i64) -> Result<Vec<TotpCodeRow>, AppError> {
+    let rows = sqlx::query_as::<_, CodeSqlRow>(
+        "SELECT id, user_id, secret_ciphertext, secret_nonce
+         FROM totp_entries
+         WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
 pub async fn totp_secret(
     pool: &SqlitePool,
     id: i64,
@@ -550,6 +570,14 @@ struct CategorySqlRow {
 }
 
 #[derive(sqlx::FromRow)]
+struct CodeSqlRow {
+    id: i64,
+    user_id: i64,
+    secret_ciphertext: Vec<u8>,
+    secret_nonce: Vec<u8>,
+}
+
+#[derive(sqlx::FromRow)]
 struct SecretSqlRow {
     user_id: i64,
     secret_ciphertext: Vec<u8>,
@@ -623,6 +651,17 @@ impl From<CategorySqlRow> for CategorySecretRow {
             user_id: row.user_id,
             issuer: row.issuer,
             account_name: row.account_name,
+            secret_ciphertext: row.secret_ciphertext,
+            secret_nonce: row.secret_nonce,
+        }
+    }
+}
+
+impl From<CodeSqlRow> for TotpCodeRow {
+    fn from(row: CodeSqlRow) -> Self {
+        Self {
+            id: row.id,
+            user_id: row.user_id,
             secret_ciphertext: row.secret_ciphertext,
             secret_nonce: row.secret_nonce,
         }
