@@ -229,7 +229,7 @@ pub async fn list_totp(pool: &SqlitePool, user_id: i64) -> Result<Vec<TotpRow>, 
         "SELECT id, user_id, issuer, account_name, category
          FROM totp_entries
          WHERE user_id = ?
-         ORDER BY category COLLATE NOCASE, id",
+         ORDER BY category COLLATE NOCASE, sort_order, id",
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -249,12 +249,18 @@ pub async fn insert_totp(
 ) -> Result<i64, AppError> {
     let result = sqlx::query(
         "INSERT INTO totp_entries
-            (user_id, issuer, account_name, category, secret_ciphertext, secret_nonce, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, datetime('now'))",
+            (user_id, issuer, account_name, category, sort_order, secret_ciphertext, secret_nonce, created_at)
+         VALUES (
+            ?, ?, ?, ?,
+            (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM totp_entries WHERE user_id = ? AND category = ?),
+            ?, ?, datetime('now')
+         )",
     )
     .bind(user_id)
     .bind(issuer)
     .bind(account_name)
+    .bind(category)
+    .bind(user_id)
     .bind(category)
     .bind(ciphertext)
     .bind(nonce)
@@ -298,10 +304,21 @@ pub async fn set_category(
     user_id: i64,
     category: &str,
 ) -> Result<bool, AppError> {
-    let result = sqlx::query("UPDATE totp_entries SET category = ? WHERE id = ? AND user_id = ?")
-        .bind(category)
-        .bind(id)
-        .bind(user_id)
+    let result = sqlx::query(
+        "UPDATE totp_entries
+         SET category = ?,
+             sort_order = (
+                 SELECT COALESCE(MAX(sort_order), -1) + 1
+                 FROM totp_entries
+                 WHERE user_id = ? AND category = ?
+             )
+         WHERE id = ? AND user_id = ?",
+    )
+    .bind(category)
+    .bind(user_id)
+    .bind(category)
+    .bind(id)
+    .bind(user_id)
         .execute(pool)
         .await
         .map_err(error::from_db)?;
@@ -362,7 +379,7 @@ pub async fn list_category_secrets(
         "SELECT id, user_id, issuer, account_name, secret_ciphertext, secret_nonce
          FROM totp_entries
          WHERE user_id = ? AND category = ?
-         ORDER BY id",
+         ORDER BY sort_order, id",
     )
     .bind(user_id)
     .bind(category)
@@ -379,6 +396,53 @@ pub struct CategorySecretRow {
     pub account_name: String,
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
+}
+
+pub async fn reorder_totp(
+    pool: &SqlitePool,
+    user_id: i64,
+    category: &str,
+    ids: &[i64],
+) -> Result<(), AppError> {
+    if ids.is_empty() || ids.len() > 500 {
+        return Err(AppError::BadRequest("The category order does not match its entries."));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if ids.iter().any(|id| !seen.insert(*id)) {
+        return Err(AppError::BadRequest("The category order does not match its entries."));
+    }
+    let existing = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM totp_entries WHERE user_id = ? AND category = ?",
+    )
+    .bind(user_id)
+    .bind(category)
+    .fetch_all(pool)
+    .await
+    .map_err(error::from_db)?;
+    let owned: std::collections::HashSet<i64> = existing.into_iter().collect();
+    if owned.len() != ids.len() || ids.iter().any(|id| !owned.contains(id)) {
+        return Err(AppError::BadRequest("The category order does not match its entries."));
+    }
+    let mut tx = pool.begin().await.map_err(error::from_db)?;
+    for (index, id) in ids.iter().enumerate() {
+        let result = sqlx::query(
+            "UPDATE totp_entries
+             SET sort_order = ?
+             WHERE id = ? AND user_id = ? AND category = ?",
+        )
+        .bind(index as i64)
+        .bind(id)
+        .bind(user_id)
+        .bind(category)
+        .execute(&mut *tx)
+        .await
+        .map_err(error::from_db)?;
+        if result.rows_affected() != 1 {
+            return Err(AppError::BadRequest("The category order does not match its entries."));
+        }
+    }
+    tx.commit().await.map_err(error::from_db)?;
+    Ok(())
 }
 
 pub async fn delete_totp(pool: &SqlitePool, id: i64, user_id: i64) -> Result<bool, AppError> {

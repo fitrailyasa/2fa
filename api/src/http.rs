@@ -95,6 +95,7 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         .route("/api/auth/password", post(change_password))
         .route("/api/totp", get(list_totp).post(create_totp))
         .route("/api/totp/qrs", get(list_category_qrs))
+        .route("/api/totp/order", post(reorder_totp))
         .route("/api/totp/{id}/code", get(show_code))
         .route("/api/totp/{id}/qr", get(show_qr))
         .route("/api/totp/{id}", delete(delete_totp).patch(rename_totp))
@@ -147,6 +148,12 @@ struct UpdateTotp {
 #[derive(Deserialize)]
 struct CategoryQuery {
     category: String,
+}
+
+#[derive(Deserialize)]
+struct ReorderTotp {
+    category: Option<String>,
+    ids: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -401,6 +408,18 @@ async fn list_category_qrs(
         }));
     }
     Ok(Json(json!({ "category": category, "entries": entries })))
+}
+
+async fn reorder_totp(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<ReorderTotp>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require(&user.role, Permission::TotpWrite)?;
+    let Json(body) = reject_json(body)?;
+    let category = checked_category(body.category.as_deref())?;
+    db::reorder_totp(&state.pool, user.id, &category, &body.ids).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn rename_totp(

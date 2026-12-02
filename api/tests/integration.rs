@@ -459,6 +459,38 @@ async fn totp_is_scoped_to_the_owner_even_for_admin() {
     assert!(listed_entries.iter().any(|entry| {
         entry["id"] == entry_id && entry["category"] == "General"
     }));
+    let original_ids: Vec<i64> = listed_entries
+        .iter()
+        .map(|entry| entry["id"].as_i64().unwrap())
+        .collect();
+    let reversed_ids: Vec<i64> = original_ids.iter().rev().copied().collect();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/totp/order",
+        Some(&owner),
+        Some(&json!({ "category": "General", "ids": reversed_ids }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, ordered) = call(&app, "GET", "/api/totp", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ordered_ids: Vec<i64> = json_body(&ordered)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ordered_ids, reversed_ids);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/totp/order",
+        Some(&other),
+        Some(&json!({ "category": "General", "ids": reversed_ids }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _, moved) = call(
         &app,
         "PATCH",

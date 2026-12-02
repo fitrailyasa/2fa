@@ -503,6 +503,7 @@ function renderEntries(): void {
         }
       }
       section.hidden = matches === 0;
+      section.querySelector(".entries")?.classList.toggle("sort-locked", query.length > 0);
       shown += matches;
       if (query.length === 0) {
         setCategoryOpen(section, section.dataset.open === "true");
@@ -584,6 +585,7 @@ function renderEntries(): void {
             entryCard(entry, error, () => load(), () => applyFilter(false)),
           );
           grid.append(...groupCards.map((card) => card.root));
+          enableCardSort(grid, name, error, () => search.value.trim().length === 0);
           cards.push(...groupCards);
           section.append(heading, grid);
           list.append(section);
@@ -741,10 +743,138 @@ function entryCard(
       },
     },
   ]);
+  const handle = el("button", { type: "button", className: "drag" });
+  handle.append(
+    svgIcon([
+      "M9 7h.01",
+      "M9 12h.01",
+      "M9 17h.01",
+      "M15 7h.01",
+      "M15 12h.01",
+      "M15 17h.01",
+    ]),
+  );
+  handle.title = "Drag to reorder";
+  handle.setAttribute("aria-label", "Drag to reorder");
   const top = el("div", { className: "card-top" });
-  top.append(label, menu);
+  top.append(handle, label, menu);
   root.append(top, code, meter);
   return { root, code, bar };
+}
+
+type CardDrag = {
+  grid: HTMLElement;
+  card: HTMLElement;
+  pointer: number;
+  order: string;
+  error: HTMLParagraphElement;
+};
+
+let cardDrag: CardDrag | null = null;
+
+function orderOf(grid: HTMLElement): string {
+  return Array.from(grid.querySelectorAll<HTMLElement>("article"))
+    .map((card) => card.dataset.id ?? "")
+    .join(",");
+}
+
+function placeCard(grid: HTMLElement, card: HTMLElement, x: number, y: number): void {
+  const others = Array.from(grid.querySelectorAll<HTMLElement>("article")).filter(
+    (item) => item !== card && !item.hidden,
+  );
+  let target: HTMLElement | null = null;
+  let best = Number.POSITIVE_INFINITY;
+  for (const item of others) {
+    const box = item.getBoundingClientRect();
+    const dx = x - (box.left + box.width / 2);
+    const dy = y - (box.top + box.height / 2);
+    const distance = dx * dx + dy * dy;
+    if (distance < best) {
+      best = distance;
+      target = item;
+    }
+  }
+  if (!target) {
+    return;
+  }
+  const box = target.getBoundingClientRect();
+  const horizontal = Math.abs(x - (box.left + box.width / 2)) > Math.abs(y - (box.top + box.height / 2));
+  const after = horizontal ? x > box.left + box.width / 2 : y > box.top + box.height / 2;
+  const next = after ? target.nextElementSibling : target;
+  if (next !== card) {
+    grid.insertBefore(card, next);
+  }
+}
+
+function finishCardDrag(): void {
+  const drag = cardDrag;
+  cardDrag = null;
+  if (!drag) {
+    return;
+  }
+  drag.card.classList.remove("dragging");
+  if (!drag.card.isConnected || orderOf(drag.grid) === drag.order) {
+    return;
+  }
+  const ids = orderOf(drag.grid)
+    .split(",")
+    .map((id) => Number(id));
+  const category = drag.grid.dataset.category ?? "";
+  void api("/api/totp/order", "POST", { category, ids }).catch((reason: unknown) => {
+    report(drag.error, reason);
+    render();
+  });
+}
+
+function onCardDragMove(event: PointerEvent): void {
+  const drag = cardDrag;
+  if (!drag || event.pointerId !== drag.pointer) {
+    return;
+  }
+  if (!drag.card.isConnected) {
+    cardDrag = null;
+    return;
+  }
+  event.preventDefault();
+  placeCard(drag.grid, drag.card, event.clientX, event.clientY);
+}
+
+function onCardDragEnd(event: PointerEvent): void {
+  if (!cardDrag || event.pointerId !== cardDrag.pointer) {
+    return;
+  }
+  finishCardDrag();
+}
+
+let cardSortReady = false;
+
+function enableCardSort(grid: HTMLElement, category: string, error: HTMLParagraphElement, canSort: () => boolean): void {
+  grid.dataset.category = category;
+  if (!cardSortReady) {
+    cardSortReady = true;
+    document.addEventListener("pointermove", onCardDragMove);
+    document.addEventListener("pointerup", onCardDragEnd);
+    document.addEventListener("pointercancel", onCardDragEnd);
+  }
+  for (const card of Array.from(grid.querySelectorAll<HTMLElement>("article"))) {
+    const handle = card.querySelector<HTMLElement>(".drag");
+    if (!handle) {
+      continue;
+    }
+    handle.addEventListener("pointerdown", (event) => {
+      if (!canSort() || event.button !== 0 || cardDrag) {
+        return;
+      }
+      event.preventDefault();
+      cardDrag = { grid, card, pointer: event.pointerId, order: orderOf(grid), error };
+      card.classList.add("dragging");
+      try {
+        handle.setPointerCapture(event.pointerId);
+      } catch {
+        // Document listeners still receive the move and release.
+      }
+    });
+  }
 }
 
 function editCategory(entry: TotpEntry, error: HTMLParagraphElement, onChanged: () => void): void {
