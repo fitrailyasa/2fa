@@ -1,5 +1,11 @@
-import { ApiError, api, downloadExport } from "./api";
+import { ApiError, api, downloadExport, uploadBrandingImage } from "./api";
 import type { AdminUser, CategoryQr, SessionUser, TotpEntry } from "./api";
+import {
+  applyBrandingToDocument,
+  loadCachedBranding,
+  notifyBrandingCacheInvalidated,
+} from "./branding";
+import type { Branding } from "./branding";
 import type { ScanEntry } from "./scan";
 import QRCode from "qrcode";
 import { migrationUris } from "./qrtext";
@@ -16,10 +22,19 @@ function requireAppRoot(): HTMLDivElement {
 
 const root = requireAppRoot();
 
-type View = "login" | "entries" | "password" | "admin";
+type View = "login" | "entries" | "password" | "admin" | "branding";
 type Theme = "dark" | "light";
 
+type BeforeInstallPromptEvent = Event & {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
+
 const THEME_KEY = "theme";
+
+let branding: Branding = loadCachedBranding();
+let installPrompt: BeforeInstallPromptEvent | null = null;
+let syncInstallButton: (() => void) | null = null;
 
 function currentTheme(): Theme {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
@@ -28,9 +43,35 @@ function currentTheme(): Theme {
 function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
   localStorage.setItem(THEME_KEY, theme);
+  applyBrandingToDocument(branding, false);
 }
 
 applyTheme(localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark");
+
+function setBranding(next: Branding, invalidateCache = false): void {
+  branding = next;
+  applyBrandingToDocument(branding, true);
+  if (invalidateCache) {
+    notifyBrandingCacheInvalidated();
+  }
+}
+
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event as BeforeInstallPromptEvent;
+  syncInstallButton?.();
+});
+
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  syncInstallButton?.();
+});
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+  });
+}
 
 let currentUser: SessionUser | null = null;
 let timer = 0;
@@ -313,12 +354,40 @@ function shell(view: View): HTMLElement {
   root.replaceChildren();
   const header = el("header");
   const brand = el("div", { className: "brand" });
-  brand.append(el("strong", { text: "Authenticator" }));
+  const logo = document.createElement("img");
+  logo.className = "brand-logo";
+  logo.src = branding.logo_url;
+  logo.alt = `${branding.app_title} logo`;
+  const brandText = el("div", { className: "brand-text" });
+  brandText.append(el("strong", { className: "brand-title", text: branding.app_title }));
   if (currentUser) {
     const who = el("span", { className: "who", text: currentUser.email });
-    brand.append(who);
+    brandText.append(who);
+  } else if (branding.tagline) {
+    brandText.append(el("span", { className: "brand-tagline", text: branding.tagline }));
   }
+  brand.append(logo, brandText);
   const icons = el("div", { className: "icon-bar" });
+  const installBtn = iconButton("Install app", "ghost icon", [
+    "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+    "M7 10l5 5 5-5",
+    "M12 15V3",
+  ]);
+  const updateInstallVisibility = (): void => {
+    installBtn.hidden = installPrompt === null;
+  };
+  installBtn.addEventListener("click", () => {
+    if (!installPrompt) {
+      return;
+    }
+    const promptEvent = installPrompt;
+    installPrompt = null;
+    updateInstallVisibility();
+    void promptEvent.prompt().catch(() => undefined);
+  });
+  updateInstallVisibility();
+  syncInstallButton = updateInstallVisibility;
+  icons.append(installBtn);
   if (currentUser) {
     root.classList.add("signed-in");
     const sidebar = el("aside", { className: "sidebar" });
@@ -326,7 +395,7 @@ function shell(view: View): HTMLElement {
     const nav = el("nav");
     nav.append(navButton("Entries", "entries", view), navButton("Password", "password", view));
     if (currentUser.role === "admin") {
-      nav.append(navButton("Admin", "admin", view));
+      nav.append(navButton("Admin", "admin", view), navButton("Branding", "branding", view));
     }
     sidebar.append(nav);
     const backdrop = el("button", { className: "backdrop", type: "button" });
@@ -375,8 +444,11 @@ function shell(view: View): HTMLElement {
   header.append(brand, icons);
 
   const main = el("main");
-  main.className = view === "entries" || view === "admin" ? "wide" : "narrow";
+  main.className = view === "entries" || view === "admin" || view === "branding" ? "wide" : "narrow";
   root.append(header, main);
+  if (branding.footer_text) {
+    root.append(el("footer", { className: "app-footer", text: branding.footer_text }));
+  }
   return main;
 }
 
@@ -401,6 +473,10 @@ function render(): void {
   }
   if (requested === "admin" && currentUser.role === "admin") {
     renderAdmin();
+    return;
+  }
+  if (requested === "branding" && currentUser.role === "admin") {
+    renderBranding();
     return;
   }
   renderEntries();
@@ -494,7 +570,20 @@ function renderLogin(): void {
   signInTab.addEventListener("click", () => show(true));
   registerTab.addEventListener("click", () => show(false));
 
-  main.append(tabs, title, error, form, register);
+  const hero = el("div", { className: "login-brand" });
+  const heroLogo = document.createElement("img");
+  heroLogo.className = "login-logo";
+  heroLogo.src = branding.logo_url;
+  heroLogo.alt = `${branding.app_title} logo`;
+  hero.append(heroLogo, el("h2", { text: branding.app_title }));
+  if (branding.tagline) {
+    hero.append(el("p", { text: branding.tagline }));
+  }
+  if (branding.description) {
+    hero.append(el("p", { className: "muted", text: branding.description }));
+  }
+
+  main.append(hero, tabs, title, error, form, register);
 }
 
 function renderEntries(): void {
@@ -1683,7 +1772,349 @@ function userRow(user: AdminUser, error: HTMLParagraphElement): HTMLTableRowElem
   return row;
 }
 
-void api<SessionUser>("/api/auth/me")
+function colorField(labelText: string, initialValue: string): {
+  node: HTMLLabelElement;
+  getValue: () => string;
+} {
+  const picker = el("input", { type: "color" });
+  picker.value = /^#[0-9a-f]{6}$/i.test(initialValue) ? initialValue : "#1f8f66";
+  const hex = el("input", { type: "text", placeholder: "#1f8f66" });
+  hex.value = picker.value;
+  hex.maxLength = 7;
+  hex.required = true;
+  hex.spellcheck = false;
+  picker.addEventListener("input", () => {
+    hex.value = picker.value;
+  });
+  hex.addEventListener("input", () => {
+    if (/^#[0-9a-f]{6}$/i.test(hex.value.trim())) {
+      picker.value = hex.value.trim();
+    }
+  });
+  const wrap = el("div", { className: "color-input" });
+  wrap.append(picker, hex);
+  const label = el("label");
+  label.append(document.createTextNode(labelText), wrap);
+  return { node: label, getValue: () => hex.value.trim() };
+}
+
+function renderBranding(): void {
+  const main = shell("branding");
+  const error = alertLine();
+  const ok = el("p", { className: "ok" });
+  ok.hidden = true;
+  const showOk = (message: string): void => {
+    error.hidden = true;
+    ok.textContent = message;
+    ok.hidden = false;
+  };
+
+  const grid = el("div", { className: "branding-grid" });
+
+  // Metadata & Colors Form
+  const form = el("form");
+  const appTitle = el("input", { type: "text", placeholder: "Authenticator" });
+  appTitle.value = branding.app_title;
+  appTitle.maxLength = 64;
+  appTitle.required = true;
+
+  const shortTitle = el("input", { type: "text", placeholder: "Authenticator" });
+  shortTitle.value = branding.short_title;
+  shortTitle.maxLength = 32;
+  shortTitle.required = true;
+
+  const tagline = el("input", { type: "text", placeholder: "Secure 2FA codes" });
+  tagline.value = branding.tagline;
+  tagline.maxLength = 120;
+
+  const description = el("textarea", { placeholder: "Self-hosted two-factor authentication app." });
+  description.value = branding.description;
+  description.maxLength = 240;
+
+  const lang = el("input", { type: "text", placeholder: "en" });
+  lang.value = branding.lang;
+  lang.maxLength = 16;
+  lang.required = true;
+
+  const footerText = el("input", { type: "text", placeholder: "Optional footer note" });
+  footerText.value = branding.footer_text;
+  footerText.maxLength = 160;
+
+  const accentDark = colorField("Accent color (Dark)", branding.accent_color);
+  const accentLight = colorField("Accent color (Light)", branding.accent_color_light);
+  const bgDark = colorField("Background color (Dark)", branding.bg_color);
+  const bgLight = colorField("Background color (Light)", branding.bg_color_light);
+
+  const colorRow1 = el("div", { className: "color-row" });
+  colorRow1.append(accentDark.node, accentLight.node);
+  const colorRow2 = el("div", { className: "color-row" });
+  colorRow2.append(bgDark.node, bgLight.node);
+
+  const preview = el("div", { className: "theme-preview-box" });
+  preview.append(
+    el("span", { className: "sample-code", text: "482 910" }),
+    el("span", { className: "sample-btn", text: "Primary button" }),
+  );
+
+  const saveBtn = el("button", { text: "Save branding", type: "submit" });
+  form.append(
+    el("h2", { text: "Identity & theme" }),
+    field("App title", appTitle),
+    field("Short title (PWA home screen)", shortTitle),
+    field("Tagline", tagline),
+    field("Description (SEO & PWA manifest)", description),
+    field("Language code (e.g. en, id)", lang),
+    field("Footer text", footerText),
+    colorRow1,
+    colorRow2,
+    preview,
+    saveBtn,
+  );
+
+  // Assets Column (Logo -> WebP, Favicon -> ICO)
+  const assets = el("div");
+
+  // Logo card
+  const logoCard = el("div", { className: "asset-card" });
+  const logoPreviewWrap = el("div", { className: "asset-preview" });
+  const logoImg = document.createElement("img");
+  logoImg.className = "logo-preview";
+  logoImg.src = branding.logo_url;
+  logoImg.alt = "Current logo";
+  const logoMeta = el("div", { className: "asset-meta" });
+  logoMeta.append(
+    el("strong", { text: branding.has_logo ? "Custom WebP logo active" : "Default logo active" }),
+    el("span", { text: "Accepts PNG, JPG, or WebP (max 4 MB). Converted to WebP + PWA 192/512/180 PNG." }),
+  );
+  logoPreviewWrap.append(logoImg, logoMeta);
+
+  const logoInput = el("input", { type: "file" });
+  logoInput.accept = "image/png,image/jpeg,image/webp";
+  const alsoFavicon = el("input", { type: "checkbox" });
+  const alsoFaviconLabel = el("label", { className: "check" });
+  alsoFaviconLabel.append(alsoFavicon, document.createTextNode("Also generate favicon (.ico) from this logo"));
+
+  const logoUploadBtn = el("button", { text: "Upload logo", type: "button" });
+  const logoRemoveBtn = el("button", { text: "Reset logo", type: "button", className: "ghost" });
+  logoRemoveBtn.disabled = !branding.has_logo;
+
+  logoUploadBtn.addEventListener("click", () => {
+    const file = logoInput.files?.[0];
+    if (!file) {
+      showError(error, new ApiError(0, "Select a PNG, JPG, or WebP file first."));
+      return;
+    }
+    logoUploadBtn.disabled = true;
+    logoRemoveBtn.disabled = true;
+    ok.hidden = true;
+    void uploadBrandingImage("logo", file)
+      .then(async (updated) => {
+        if (alsoFavicon.checked) {
+          return uploadBrandingImage("favicon", file);
+        }
+        return updated;
+      })
+      .then((updated) => {
+        setBranding(updated, true);
+        renderBranding();
+        const notice = document.querySelector<HTMLParagraphElement>(".ok");
+        if (notice) {
+          notice.textContent = alsoFavicon.checked
+            ? "Logo converted to WebP and favicon converted to ICO."
+            : "Logo converted to WebP and PWA icons updated.";
+          notice.hidden = false;
+        }
+      })
+      .catch((reason: unknown) => report(error, reason))
+      .finally(() => {
+        logoUploadBtn.disabled = false;
+        logoRemoveBtn.disabled = !branding.has_logo;
+      });
+  });
+
+  logoRemoveBtn.addEventListener("click", () => {
+    logoRemoveBtn.disabled = true;
+    void api<Branding>("/api/admin/branding/logo", "DELETE")
+      .then((updated) => {
+        setBranding(updated, true);
+        renderBranding();
+        const notice = document.querySelector<HTMLParagraphElement>(".ok");
+        if (notice) {
+          notice.textContent = "Logo reset to default.";
+          notice.hidden = false;
+        }
+      })
+      .catch((reason: unknown) => {
+        report(error, reason);
+        logoRemoveBtn.disabled = !branding.has_logo;
+      });
+  });
+
+  const logoActions = el("div", { className: "asset-actions" });
+  logoActions.append(logoUploadBtn, logoRemoveBtn);
+  logoCard.append(el("h2", { text: "Logo (WebP)" }), logoPreviewWrap, logoInput, alsoFaviconLabel, logoActions);
+
+  // Favicon card
+  const favCard = el("div", { className: "asset-card" });
+  const favPreviewWrap = el("div", { className: "asset-preview" });
+  const favImg = document.createElement("img");
+  favImg.className = "favicon-preview";
+  favImg.src = branding.favicon_url;
+  favImg.alt = "Current favicon";
+  const favMeta = el("div", { className: "asset-meta" });
+  favMeta.append(
+    el("strong", { text: branding.has_favicon ? "Custom ICO favicon active" : "Default favicon active" }),
+    el("span", { text: "Accepts PNG, JPG, WebP, or ICO (max 4 MB). Converted to multi-size ICO (16/32/48)." }),
+  );
+  favPreviewWrap.append(favImg, favMeta);
+
+  const favInput = el("input", { type: "file" });
+  favInput.accept = "image/png,image/jpeg,image/webp,image/x-icon,.ico";
+  const favUploadBtn = el("button", { text: "Upload favicon", type: "button" });
+  const favRemoveBtn = el("button", { text: "Reset favicon", type: "button", className: "ghost" });
+  favRemoveBtn.disabled = !branding.has_favicon;
+
+  favUploadBtn.addEventListener("click", () => {
+    const file = favInput.files?.[0];
+    if (!file) {
+      showError(error, new ApiError(0, "Select a PNG, JPG, WebP, or ICO file first."));
+      return;
+    }
+    favUploadBtn.disabled = true;
+    favRemoveBtn.disabled = true;
+    ok.hidden = true;
+    void uploadBrandingImage("favicon", file)
+      .then((updated) => {
+        setBranding(updated, true);
+        renderBranding();
+        const notice = document.querySelector<HTMLParagraphElement>(".ok");
+        if (notice) {
+          notice.textContent = "Favicon converted to ICO.";
+          notice.hidden = false;
+        }
+      })
+      .catch((reason: unknown) => report(error, reason))
+      .finally(() => {
+        favUploadBtn.disabled = false;
+        favRemoveBtn.disabled = !branding.has_favicon;
+      });
+  });
+
+  favRemoveBtn.addEventListener("click", () => {
+    favRemoveBtn.disabled = true;
+    void api<Branding>("/api/admin/branding/favicon", "DELETE")
+      .then((updated) => {
+        setBranding(updated, true);
+        renderBranding();
+        const notice = document.querySelector<HTMLParagraphElement>(".ok");
+        if (notice) {
+          notice.textContent = "Favicon reset to default.";
+          notice.hidden = false;
+        }
+      })
+      .catch((reason: unknown) => {
+        report(error, reason);
+        favRemoveBtn.disabled = !branding.has_favicon;
+      });
+  });
+
+  const favActions = el("div", { className: "asset-actions" });
+  favActions.append(favUploadBtn, favRemoveBtn);
+  favCard.append(el("h2", { text: "Favicon (ICO)" }), favPreviewWrap, favInput, favActions);
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const logoFile = logoInput.files?.[0];
+    const favFile = favInput.files?.[0];
+    const generateFavFromLogo = Boolean(logoFile && alsoFavicon.checked && !favFile);
+
+    saveBtn.disabled = true;
+    if (logoFile) {
+      logoUploadBtn.disabled = true;
+      logoRemoveBtn.disabled = true;
+    }
+    if (favFile || generateFavFromLogo) {
+      favUploadBtn.disabled = true;
+      favRemoveBtn.disabled = true;
+    }
+    ok.hidden = true;
+    error.hidden = true;
+
+    void (async () => {
+      let updated = await api<Branding>("/api/admin/branding", "PATCH", {
+        app_title: appTitle.value,
+        short_title: shortTitle.value,
+        tagline: tagline.value,
+        description: description.value,
+        lang: lang.value,
+        footer_text: footerText.value,
+        accent_color: accentDark.getValue(),
+        accent_color_light: accentLight.getValue(),
+        bg_color: bgDark.getValue(),
+        bg_color_light: bgLight.getValue(),
+      });
+      setBranding(updated, true);
+
+      const savedParts = ["Branding settings saved"];
+      if (logoFile) {
+        updated = await uploadBrandingImage("logo", logoFile);
+        savedParts.push("logo uploaded");
+        if (generateFavFromLogo) {
+          updated = await uploadBrandingImage("favicon", logoFile);
+          savedParts.push("favicon generated from logo");
+        }
+      }
+      if (favFile) {
+        updated = await uploadBrandingImage("favicon", favFile);
+        savedParts.push("favicon uploaded");
+      }
+
+      setBranding(updated, true);
+      renderBranding();
+      const notice = document.querySelector<HTMLParagraphElement>(".ok");
+      if (notice) {
+        notice.textContent = `${savedParts.join(", ")}.`;
+        notice.hidden = false;
+      }
+    })()
+      .catch((reason: unknown) => report(error, reason))
+      .finally(() => {
+        saveBtn.disabled = false;
+        logoUploadBtn.disabled = false;
+        logoRemoveBtn.disabled = !branding.has_logo;
+        favUploadBtn.disabled = false;
+        favRemoveBtn.disabled = !branding.has_favicon;
+      });
+  });
+
+  const pwaCard = el("div", { className: "asset-card" });
+  pwaCard.append(
+    el("h2", { text: "PWA manifest" }),
+    el("p", {
+      className: "pwa-note",
+      text: "Manifest and service worker are enabled automatically. Title, description, theme color, background color, and icons update dynamically.",
+    }),
+  );
+  const manifestLink = document.createElement("a");
+  manifestLink.href = "/manifest.webmanifest";
+  manifestLink.target = "_blank";
+  manifestLink.rel = "noopener noreferrer";
+  manifestLink.textContent = "View /manifest.webmanifest";
+  manifestLink.style.color = "var(--code)";
+  manifestLink.style.fontSize = "0.88rem";
+  pwaCard.append(manifestLink);
+
+  assets.append(logoCard, favCard, pwaCard);
+  grid.append(form, assets);
+  main.append(el("h1", { text: "Branding & PWA" }), error, ok, grid);
+  void showOk;
+}
+
+const brandingReady = api<Branding>("/api/branding")
+  .then((loaded) => setBranding(loaded, false))
+  .catch(() => applyBrandingToDocument(branding, false));
+
+const sessionReady = api<SessionUser>("/api/auth/me")
   .then((user) => {
     currentUser = user;
     if (!location.hash) {
@@ -1693,8 +2124,9 @@ void api<SessionUser>("/api/auth/me")
   .catch(() => {
     currentUser = null;
     location.hash = "#/login";
-  })
-  .finally(() => {
-    window.addEventListener("hashchange", render);
-    render();
   });
+
+void Promise.all([brandingReady, sessionReady]).finally(() => {
+  window.addEventListener("hashchange", render);
+  render();
+});

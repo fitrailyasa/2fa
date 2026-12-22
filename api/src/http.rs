@@ -1,19 +1,20 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::branding;
 use crate::config::Config;
 use crate::crypto;
 use crate::db;
@@ -75,7 +76,7 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         .map_err(|_| "APP_ORIGIN cannot be used as a header.".to_string())?;
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(tower_http::cors::AllowOrigin::exact(origin))
-        .allow_methods([Method::GET, Method::POST, Method::DELETE])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
         .allow_headers([header::CONTENT_TYPE])
         .expose_headers([header::CONTENT_DISPOSITION])
         .allow_credentials(true);
@@ -87,12 +88,39 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         limiter: LoginLimiter::new(),
     };
 
-    let router = Router::new()
+    let upload_routes = Router::new()
+        .route(
+            "/api/admin/branding/logo",
+            post(upload_logo).delete(delete_logo),
+        )
+        .route(
+            "/api/admin/branding/favicon",
+            post(upload_favicon).delete(delete_favicon),
+        )
+        .layer(DefaultBodyLimit::max(branding::MAX_UPLOAD_BYTES));
+
+    let api_routes = Router::new()
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
         .route("/api/auth/password", post(change_password))
+        .route("/api/branding", get(get_branding))
+        .route("/api/branding/logo", get(get_branding_logo))
+        .route("/api/branding/favicon", get(get_branding_favicon))
+        .route("/api/branding/icon-192.png", get(get_icon_192))
+        .route("/api/branding/icon-512.png", get(get_icon_512))
+        .route(
+            "/api/branding/icon-512-maskable.png",
+            get(get_icon_512_maskable),
+        )
+        .route("/api/branding/apple-touch-icon.png", get(get_apple_touch))
+        .route(
+            "/api/branding/manifest.webmanifest",
+            get(get_manifest),
+        )
+        .route("/manifest.webmanifest", get(get_manifest))
+        .route("/favicon.ico", get(get_branding_favicon))
         .route("/api/totp", get(list_totp).post(create_totp))
         .route("/api/totp/qrs", get(list_category_qrs))
         .route("/api/totp/codes", get(list_codes))
@@ -103,9 +131,14 @@ pub async fn build_app(config: Config) -> Result<Router, String> {
         .route("/api/admin/users", get(list_users))
         .route("/api/admin/users/{id}/disable", post(disable_user))
         .route("/api/admin/users/{id}/enable", post(enable_user))
+        .route("/api/admin/branding", patch(update_branding))
         .route("/api/admin/export", get(export_db))
+        .layer(DefaultBodyLimit::max(16 * 1024));
+
+    let router = Router::new()
+        .merge(api_routes)
+        .merge(upload_routes)
         .fallback(unknown)
-        .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn(log_request))
         .layer(cors)
         .with_state(state);
@@ -116,10 +149,12 @@ async fn log_request(request: Request<Body>, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    if !response.headers().contains_key(header::CACHE_CONTROL) {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
+    }
     tracing::info!(%method, %path, status = %response.status(), "request");
     response
 }
@@ -557,6 +592,267 @@ async fn enable_user(
         return Err(AppError::NotFound);
     }
     Ok(Json(json!({ "id": id, "disabled": false })))
+}
+
+#[derive(Deserialize)]
+struct UpdateBranding {
+    app_title: Option<String>,
+    short_title: Option<String>,
+    description: Option<String>,
+    tagline: Option<String>,
+    accent_color: Option<String>,
+    accent_color_light: Option<String>,
+    bg_color: Option<String>,
+    bg_color_light: Option<String>,
+    lang: Option<String>,
+    footer_text: Option<String>,
+}
+
+async fn get_branding(
+    State(state): State<AppState>,
+) -> Result<Json<branding::BrandingBody>, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    Ok(Json(record.to_body()))
+}
+
+async fn get_manifest(State(state): State<AppState>) -> Result<Response, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    let body = serde_json::to_vec(&record.to_manifest()).map_err(|_| AppError::Internal)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(body))
+        .map_err(|_| AppError::Internal)
+}
+
+fn asset_response(content_type: &'static str, bytes: Vec<u8>) -> Result<Response, AppError> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "public, max-age=3600")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(bytes))
+        .map_err(|_| AppError::Internal)
+}
+
+async fn get_branding_logo(State(state): State<AppState>) -> Result<Response, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    let bytes = match record.logo_webp {
+        Some(data) => data,
+        None => branding::default_logo_webp(&record.accent_color, &record.bg_color)
+            .map_err(|_| AppError::Internal)?,
+    };
+    asset_response("image/webp", bytes)
+}
+
+async fn get_branding_favicon(State(state): State<AppState>) -> Result<Response, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    let bytes = match record.favicon_ico {
+        Some(data) => data,
+        None => branding::default_favicon_ico(&record.accent_color, &record.bg_color)
+            .map_err(|_| AppError::Internal)?,
+    };
+    asset_response("image/x-icon", bytes)
+}
+
+async fn get_icon_192(State(state): State<AppState>) -> Result<Response, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    let bytes = match record.icon_192_png {
+        Some(data) => data,
+        None => branding::encode_png(&branding::default_icon(
+            192,
+            &record.accent_color,
+            &record.bg_color,
+            false,
+        ))
+        .map_err(|_| AppError::Internal)?,
+    };
+    asset_response("image/png", bytes)
+}
+
+async fn get_icon_512(State(state): State<AppState>) -> Result<Response, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    let bytes = match record.icon_512_png {
+        Some(data) => data,
+        None => branding::encode_png(&branding::default_icon(
+            512,
+            &record.accent_color,
+            &record.bg_color,
+            false,
+        ))
+        .map_err(|_| AppError::Internal)?,
+    };
+    asset_response("image/png", bytes)
+}
+
+async fn get_icon_512_maskable(State(state): State<AppState>) -> Result<Response, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    let bytes = match record.logo_webp.as_deref() {
+        Some(logo) => branding::build_maskable_from_logo(logo, &record.bg_color)
+            .map_err(|_| AppError::Internal)?,
+        None => branding::encode_png(&branding::default_icon(
+            512,
+            &record.accent_color,
+            &record.bg_color,
+            true,
+        ))
+        .map_err(|_| AppError::Internal)?,
+    };
+    asset_response("image/png", bytes)
+}
+
+async fn get_apple_touch(State(state): State<AppState>) -> Result<Response, AppError> {
+    let record = db::get_branding(&state.pool).await?;
+    let bytes = match record.apple_touch_png {
+        Some(data) => data,
+        None => branding::encode_png(&branding::default_icon(
+            180,
+            &record.accent_color,
+            &record.bg_color,
+            true,
+        ))
+        .map_err(|_| AppError::Internal)?,
+    };
+    asset_response("image/png", bytes)
+}
+
+async fn update_branding(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<UpdateBranding>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<branding::BrandingBody>, AppError> {
+    require(&user.role, Permission::BrandingWrite)?;
+    let Json(body) = reject_json(body)?;
+    let current = db::get_branding(&state.pool).await?;
+
+    let app_title = match body.app_title.as_deref() {
+        Some(v) => branding::validate_text(v, 1, 64, "App title must be 1 to 64 characters.")
+            .map_err(AppError::BadRequest)?,
+        None => current.app_title.clone(),
+    };
+    let short_title = match body.short_title.as_deref() {
+        Some(v) => branding::validate_text(v, 1, 32, "Short title must be 1 to 32 characters.")
+            .map_err(AppError::BadRequest)?,
+        None => current.short_title.clone(),
+    };
+    let description = match body.description.as_deref() {
+        Some(v) => branding::validate_text(v, 0, 240, "Description must be at most 240 characters.")
+            .map_err(AppError::BadRequest)?,
+        None => current.description.clone(),
+    };
+    let tagline = match body.tagline.as_deref() {
+        Some(v) => branding::validate_text(v, 0, 120, "Tagline must be at most 120 characters.")
+            .map_err(AppError::BadRequest)?,
+        None => current.tagline.clone(),
+    };
+    let accent_color = match body.accent_color.as_deref() {
+        Some(v) => branding::validate_hex_color(v).map_err(AppError::BadRequest)?,
+        None => current.accent_color.clone(),
+    };
+    let accent_color_light = match body.accent_color_light.as_deref() {
+        Some(v) => branding::validate_hex_color(v).map_err(AppError::BadRequest)?,
+        None => current.accent_color_light.clone(),
+    };
+    let bg_color = match body.bg_color.as_deref() {
+        Some(v) => branding::validate_hex_color(v).map_err(AppError::BadRequest)?,
+        None => current.bg_color.clone(),
+    };
+    let bg_color_light = match body.bg_color_light.as_deref() {
+        Some(v) => branding::validate_hex_color(v).map_err(AppError::BadRequest)?,
+        None => current.bg_color_light.clone(),
+    };
+    let lang = match body.lang.as_deref() {
+        Some(v) => branding::validate_lang(v).map_err(AppError::BadRequest)?,
+        None => current.lang.clone(),
+    };
+    let footer_text = match body.footer_text.as_deref() {
+        Some(v) => branding::validate_text(v, 0, 160, "Footer text must be at most 160 characters.")
+            .map_err(AppError::BadRequest)?,
+        None => current.footer_text.clone(),
+    };
+
+    let rebuilt_apple = if bg_color != current.bg_color {
+        match current.logo_webp.as_deref() {
+            Some(logo) => Some(
+                branding::rebuild_apple_touch_from_logo(logo, &bg_color)
+                    .map_err(AppError::BadRequest)?,
+            ),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let update = db::BrandingUpdate {
+        app_title,
+        short_title,
+        description,
+        tagline,
+        accent_color,
+        accent_color_light,
+        bg_color,
+        bg_color_light,
+        lang,
+        footer_text,
+    };
+    let updated = db::update_branding(&state.pool, &update, rebuilt_apple.as_deref()).await?;
+    Ok(Json(updated.to_body()))
+}
+
+async fn upload_logo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Bytes,
+) -> Result<Json<branding::BrandingBody>, AppError> {
+    require(&user.role, Permission::BrandingWrite)?;
+    let current = db::get_branding(&state.pool).await?;
+    let bg = current.bg_color.clone();
+    let converted = tokio::task::spawn_blocking(move || branding::convert_logo_assets(&body, &bg))
+        .await
+        .map_err(|_| AppError::Internal)?
+        .map_err(AppError::BadRequest)?;
+    let updated = db::set_branding_logo(
+        &state.pool,
+        &converted.logo_webp,
+        &converted.icon_192_png,
+        &converted.icon_512_png,
+        &converted.apple_touch_png,
+    )
+    .await?;
+    Ok(Json(updated.to_body()))
+}
+
+async fn delete_logo(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<branding::BrandingBody>, AppError> {
+    require(&user.role, Permission::BrandingWrite)?;
+    let updated = db::clear_branding_logo(&state.pool).await?;
+    Ok(Json(updated.to_body()))
+}
+
+async fn upload_favicon(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Bytes,
+) -> Result<Json<branding::BrandingBody>, AppError> {
+    require(&user.role, Permission::BrandingWrite)?;
+    let ico = tokio::task::spawn_blocking(move || branding::convert_favicon_ico(&body))
+        .await
+        .map_err(|_| AppError::Internal)?
+        .map_err(AppError::BadRequest)?;
+    let updated = db::set_branding_favicon(&state.pool, &ico).await?;
+    Ok(Json(updated.to_body()))
+}
+
+async fn delete_favicon(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<branding::BrandingBody>, AppError> {
+    require(&user.role, Permission::BrandingWrite)?;
+    let updated = db::clear_branding_favicon(&state.pool).await?;
+    Ok(Json(updated.to_body()))
 }
 
 async fn export_db(

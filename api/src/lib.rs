@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod branding;
 mod config;
 mod crypto;
 mod db;

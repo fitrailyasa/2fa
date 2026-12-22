@@ -11,7 +11,7 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - sqlite-data:/data
+      - ./data:/data
 
   web:
     build:
@@ -22,6 +22,3 @@ services:
       - "5173:5173"
     depends_on:
       - api
-
-volumes:
-  sqlite-data:

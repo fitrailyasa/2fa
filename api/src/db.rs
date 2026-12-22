@@ -5,6 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::sqlite::SqliteQueryResult;
 use sqlx::SqlitePool;
 
+use crate::branding::BrandingRecord;
 use crate::error::{self, AppError};
 use crate::password;
 
@@ -512,6 +513,205 @@ pub async fn password_hash_for(pool: &SqlitePool, user_id: i64) -> Result<Option
         .fetch_optional(pool)
         .await
         .map_err(error::from_db)
+}
+
+pub struct BrandingUpdate {
+    pub app_title: String,
+    pub short_title: String,
+    pub description: String,
+    pub tagline: String,
+    pub accent_color: String,
+    pub accent_color_light: String,
+    pub bg_color: String,
+    pub bg_color_light: String,
+    pub lang: String,
+    pub footer_text: String,
+}
+
+pub async fn get_branding(pool: &SqlitePool) -> Result<BrandingRecord, AppError> {
+    let row = sqlx::query_as::<_, BrandingSqlRow>(
+        "SELECT app_title, short_title, description, tagline,
+                accent_color, accent_color_light, bg_color, bg_color_light,
+                lang, footer_text,
+                logo_webp, icon_192_png, icon_512_png, apple_touch_png, favicon_ico,
+                logo_version, favicon_version
+         FROM branding_settings
+         WHERE id = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(error::from_db)?;
+    Ok(row.into())
+}
+
+pub async fn update_branding(
+    pool: &SqlitePool,
+    update: &BrandingUpdate,
+    apple_touch_png: Option<&[u8]>,
+) -> Result<BrandingRecord, AppError> {
+    if let Some(apple_png) = apple_touch_png {
+        sqlx::query(
+            "UPDATE branding_settings
+             SET app_title = ?, short_title = ?, description = ?, tagline = ?,
+                 accent_color = ?, accent_color_light = ?, bg_color = ?, bg_color_light = ?,
+                 lang = ?, footer_text = ?, apple_touch_png = ?,
+                 logo_version = logo_version + 1,
+                 updated_at = datetime('now')
+             WHERE id = 1",
+        )
+        .bind(&update.app_title)
+        .bind(&update.short_title)
+        .bind(&update.description)
+        .bind(&update.tagline)
+        .bind(&update.accent_color)
+        .bind(&update.accent_color_light)
+        .bind(&update.bg_color)
+        .bind(&update.bg_color_light)
+        .bind(&update.lang)
+        .bind(&update.footer_text)
+        .bind(apple_png)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    } else {
+        sqlx::query(
+            "UPDATE branding_settings
+             SET app_title = ?, short_title = ?, description = ?, tagline = ?,
+                 accent_color = ?, accent_color_light = ?, bg_color = ?, bg_color_light = ?,
+                 lang = ?, footer_text = ?,
+                 updated_at = datetime('now')
+             WHERE id = 1",
+        )
+        .bind(&update.app_title)
+        .bind(&update.short_title)
+        .bind(&update.description)
+        .bind(&update.tagline)
+        .bind(&update.accent_color)
+        .bind(&update.accent_color_light)
+        .bind(&update.bg_color)
+        .bind(&update.bg_color_light)
+        .bind(&update.lang)
+        .bind(&update.footer_text)
+        .execute(pool)
+        .await
+        .map_err(error::from_db)?;
+    }
+    get_branding(pool).await
+}
+
+pub async fn set_branding_logo(
+    pool: &SqlitePool,
+    logo_webp: &[u8],
+    icon_192_png: &[u8],
+    icon_512_png: &[u8],
+    apple_touch_png: &[u8],
+) -> Result<BrandingRecord, AppError> {
+    sqlx::query(
+        "UPDATE branding_settings
+         SET logo_webp = ?, icon_192_png = ?, icon_512_png = ?, apple_touch_png = ?,
+             logo_version = logo_version + 1,
+             updated_at = datetime('now')
+         WHERE id = 1",
+    )
+    .bind(logo_webp)
+    .bind(icon_192_png)
+    .bind(icon_512_png)
+    .bind(apple_touch_png)
+    .execute(pool)
+    .await
+    .map_err(error::from_db)?;
+    get_branding(pool).await
+}
+
+pub async fn clear_branding_logo(pool: &SqlitePool) -> Result<BrandingRecord, AppError> {
+    sqlx::query(
+        "UPDATE branding_settings
+         SET logo_webp = NULL, icon_192_png = NULL, icon_512_png = NULL, apple_touch_png = NULL,
+             logo_version = logo_version + 1,
+             updated_at = datetime('now')
+         WHERE id = 1",
+    )
+    .execute(pool)
+    .await
+    .map_err(error::from_db)?;
+    get_branding(pool).await
+}
+
+pub async fn set_branding_favicon(
+    pool: &SqlitePool,
+    favicon_ico: &[u8],
+) -> Result<BrandingRecord, AppError> {
+    sqlx::query(
+        "UPDATE branding_settings
+         SET favicon_ico = ?,
+             favicon_version = favicon_version + 1,
+             updated_at = datetime('now')
+         WHERE id = 1",
+    )
+    .bind(favicon_ico)
+    .execute(pool)
+    .await
+    .map_err(error::from_db)?;
+    get_branding(pool).await
+}
+
+pub async fn clear_branding_favicon(pool: &SqlitePool) -> Result<BrandingRecord, AppError> {
+    sqlx::query(
+        "UPDATE branding_settings
+         SET favicon_ico = NULL,
+             favicon_version = favicon_version + 1,
+             updated_at = datetime('now')
+         WHERE id = 1",
+    )
+    .execute(pool)
+    .await
+    .map_err(error::from_db)?;
+    get_branding(pool).await
+}
+
+#[derive(sqlx::FromRow)]
+struct BrandingSqlRow {
+    app_title: String,
+    short_title: String,
+    description: String,
+    tagline: String,
+    accent_color: String,
+    accent_color_light: String,
+    bg_color: String,
+    bg_color_light: String,
+    lang: String,
+    footer_text: String,
+    logo_webp: Option<Vec<u8>>,
+    icon_192_png: Option<Vec<u8>>,
+    icon_512_png: Option<Vec<u8>>,
+    apple_touch_png: Option<Vec<u8>>,
+    favicon_ico: Option<Vec<u8>>,
+    logo_version: i64,
+    favicon_version: i64,
+}
+
+impl From<BrandingSqlRow> for BrandingRecord {
+    fn from(row: BrandingSqlRow) -> Self {
+        Self {
+            app_title: row.app_title,
+            short_title: row.short_title,
+            description: row.description,
+            tagline: row.tagline,
+            accent_color: row.accent_color,
+            accent_color_light: row.accent_color_light,
+            bg_color: row.bg_color,
+            bg_color_light: row.bg_color_light,
+            lang: row.lang,
+            footer_text: row.footer_text,
+            logo_webp: row.logo_webp,
+            icon_192_png: row.icon_192_png,
+            icon_512_png: row.icon_512_png,
+            apple_touch_png: row.apple_touch_png,
+            favicon_ico: row.favicon_ico,
+            logo_version: row.logo_version,
+            favicon_version: row.favicon_version,
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]

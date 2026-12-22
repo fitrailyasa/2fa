@@ -6,6 +6,7 @@ pub enum Permission {
     UsersRead,
     UsersDisable,
     DbExport,
+    BrandingWrite,
 }
 
 pub fn allows(role: &str, permission: Permission) -> bool {
@@ -42,6 +43,7 @@ mod tests {
             Permission::UsersRead,
             Permission::UsersDisable,
             Permission::DbExport,
+            Permission::BrandingWrite,
         ] {
             assert!(!allows("user", permission));
             assert!(allows("admin", permission));

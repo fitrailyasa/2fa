@@ -2,16 +2,54 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Authenticator</title>
+    <meta name="description" content="Self-hosted two-factor authentication app." />
+    <meta name="theme-color" content="#1f8f66" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Authenticator" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/api/branding/apple-touch-icon.png" />
     <script>
       (function () {
+        var root = document.documentElement;
+        var theme = "dark";
         try {
-          var theme = localStorage.getItem("theme");
-          document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
-        } catch (e) {
-          document.documentElement.dataset.theme = "dark";
-        }
+          theme = localStorage.getItem("theme") === "light" ? "light" : "dark";
+        } catch (e) {}
+        root.dataset.theme = theme;
+        try {
+          var raw = localStorage.getItem("branding");
+          if (raw) {
+            var b = JSON.parse(raw);
+            if (b && typeof b.app_title === "string") {
+              document.title = b.tagline ? b.app_title + " — " + b.tagline : b.app_title;
+            }
+            if (b && typeof b.lang === "string") {
+              root.lang = b.lang;
+            }
+            if (b && typeof b.accent_color === "string" && /^#[0-9a-f]{6}$/i.test(b.accent_color)) {
+              root.style.setProperty("--accent-dark", b.accent_color);
+            }
+            if (b && typeof b.accent_color_light === "string" && /^#[0-9a-f]{6}$/i.test(b.accent_color_light)) {
+              root.style.setProperty("--accent-light", b.accent_color_light);
+            }
+            if (b && typeof b.bg_color === "string" && /^#[0-9a-f]{6}$/i.test(b.bg_color)) {
+              root.style.setProperty("--bg-dark", b.bg_color);
+            }
+            if (b && typeof b.bg_color_light === "string" && /^#[0-9a-f]{6}$/i.test(b.bg_color_light)) {
+              root.style.setProperty("--bg-light", b.bg_color_light);
+            }
+            var tc = document.querySelector('meta[name="theme-color"]');
+            if (tc && b) {
+              tc.setAttribute("content", theme === "light" ? b.accent_color_light || "#0b6b4f" : b.accent_color || "#1f8f66");
+            }
+          }
+        } catch (e) {}
       })();
     </script>
     <link rel="stylesheet" href="/src/style.css" />

@@ -1,3 +1,5 @@
+import type { Branding } from "./branding";
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -97,4 +99,24 @@ export async function downloadExport(): Promise<void> {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function uploadBrandingImage(kind: "logo" | "favicon", file: File): Promise<Branding> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/admin/branding/${kind}`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "content-type": file.type || "application/octet-stream",
+      },
+      body: file,
+    });
+  } catch {
+    throw new ApiError(0, "Could not reach the server.");
+  }
+  if (!response.ok) {
+    throw await readError(response);
+  }
+  return (await response.json()) as Branding;
 }
